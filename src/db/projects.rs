@@ -170,6 +170,38 @@ impl DbManager {
             }
             let _ = conn.pragma_update(None, "user_version", 2);
         }
+        if user_version < 3 {
+            // Re-evaluate release extraction for all PostHog events: earlier
+            // builds could pick an unrelated content version property (e.g.
+            // `mc_version`) as the client release.
+            let mut release_reset: Vec<(String, Option<String>)> = Vec::new();
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT e.id, p.data FROM events e INNER JOIN payloads p ON e.payload_hash = p.hash \
+                 WHERE e.event_type = 'posthog'"
+            ) {
+                if let Ok(rows) = stmt.query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+                }) {
+                    for (id, data) in rows.filter_map(|r| r.ok()) {
+                        if let Ok(decompressed) = zstd::stream::decode_all(data.as_slice()) {
+                            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&decompressed) {
+                                let release = crate::handlers::ingest::extract_release(value.get("properties"))
+                                    .map(|r| crate::handlers::ingest::normalize_release_version(&r))
+                                    .filter(|r| !r.is_empty());
+                                release_reset.push((id, release));
+                            }
+                        }
+                    }
+                }
+            }
+            for (id, release) in release_reset {
+                let _ = conn.execute(
+                    "UPDATE events SET release_version = ?1 WHERE id = ?2",
+                    rusqlite::params![release, id],
+                );
+            }
+            let _ = conn.pragma_update(None, "user_version", 3);
+        }
 
         // High-performance cover indexes for dashboard/cleanup queries. Created
         // after column migrations so legacy databases have all referenced columns.

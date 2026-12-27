@@ -125,7 +125,11 @@ async fn admin_routes_require_active_session() {
     let health = Request::get("/api/system/health")
         .body(Body::empty())
         .unwrap();
-    assert_eq!(app.oneshot(health).await.unwrap().status(), StatusCode::OK);
+    let response = app.oneshot(health).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(!response.headers().contains_key("set-cookie"));
+    let body = axum::body::to_bytes(response.into_body(), 128).await.unwrap();
+    assert_eq!(&body[..], br#"{"status":"ok"}"#);
     drop(db);
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -165,6 +169,9 @@ async fn unknown_api_and_traversal_paths_do_not_fall_back_to_spa() {
     drop(db);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[path = "route_policy.rs"]
+mod route_policy;
 
 fn test_state(dir: &std::path::Path) -> (Arc<FortenDb>, Arc<AppState>) {
     let db = Arc::new(FortenDb::new(dir).unwrap());

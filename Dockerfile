@@ -24,7 +24,9 @@ ARG FORTENLOG_BUILD_DATE=
 ENV FORTENLOG_GIT_COMMIT=${FORTENLOG_GIT_COMMIT} \
     FORTENLOG_BUILD_DATE=${FORTENLOG_BUILD_DATE}
 
-# --locked guarantees the build uses the committed Cargo.lock.
+# Block publication if the reviewed route inventory or access checks fail.
+# Debug mode includes the development-only seed route. Keep test artifacts out of image layers.
+RUN cargo test --locked --bin forten_log router_tests:: && rm -rf target/debug
 RUN cargo build --release --locked
 
 # Create the data directory that will be owned by the non-root runtime user.

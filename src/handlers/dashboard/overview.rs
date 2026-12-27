@@ -279,8 +279,8 @@ pub async fn get_dashboard_stats(
                         }
                     }
                     let sess_sql = format!(
-                        "SELECT release_version, COUNT(*), COALESCE(SUM(is_error), 0), COALESCE(hwid, ip_address) FROM sessions \
-                         WHERE release_version IS NOT NULL AND {sess_cond} GROUP BY release_version, COALESCE(hwid, ip_address)"
+                        "SELECT release_version, COUNT(*), COALESCE(SUM(is_error), 0), hwid FROM sessions \
+                         WHERE release_version IS NOT NULL AND {sess_cond} GROUP BY release_version, hwid"
                     );
                     if let Ok(mut s) = conn.prepare(&sess_sql) {
                         if let Ok(rows) = s.query_map(rusqlite::params_from_iter(sess_params.iter()), |row| {

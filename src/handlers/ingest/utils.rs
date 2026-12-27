@@ -298,40 +298,38 @@ pub fn normalize_browser(browser: Option<String>) -> Option<String> {
 
 /// Extracts a release/version string from analytics event properties.
 ///
-/// Product-agnostic heuristics: explicit `$release`, `app_version`, `version`
-/// win; otherwise the first non-internal `*_version` property is used. Build
-/// metadata properties such as `from_version`/`to_version` are ignored so a
-/// version update event does not claim the old/new version as the current one.
+/// Product-agnostic heuristic: only explicit application release fields are
+/// accepted (`$release`, `release`, `app_version`, `client_version`, …).
+/// Arbitrary `*_version` properties are ignored on purpose — products also
+/// track content/library versions (e.g. a game or module version) which must
+/// not be mistaken for the client release. Build metadata properties such as
+/// `from_version`/`to_version` are ignored as well.
 pub fn extract_release(properties: Option<&serde_json::Value>) -> Option<String> {
+    const STRONG_KEYS: &[&str] = &[
+        "$release",
+        "release",
+        "app_version",
+        "appVersion",
+        "application_version",
+        "applicationVersion",
+        "client_version",
+        "clientVersion",
+        "desktop_version",
+        "desktopVersion",
+        "launcher_version",
+        "launcherVersion",
+        "product_version",
+        "productVersion",
+        "software_version",
+        "softwareVersion",
+        "version",
+    ];
     let props = properties?;
-    for key in ["$release", "app_version", "version"] {
-        if let Some(value) = props.get(key).and_then(|v| v.as_str()) {
+    for key in STRONG_KEYS {
+        if let Some(value) = props.get(*key).and_then(|v| v.as_str()) {
             let trimmed = value.trim();
             if !trimmed.is_empty() {
                 return Some(trimmed.to_string());
-            }
-        }
-    }
-    if let Some(obj) = props.as_object() {
-        for (key, value) in obj {
-            let lower = key.to_ascii_lowercase();
-            if !lower.ends_with("_version") {
-                continue;
-            }
-            if lower.starts_with('$')
-                || lower.starts_with("from_")
-                || lower.starts_with("to_")
-                || lower.contains("lib")
-                || lower.contains("os_")
-                || lower.contains("sdk")
-            {
-                continue;
-            }
-            if let Some(raw) = value.as_str() {
-                let trimmed = raw.trim();
-                if !trimmed.is_empty() {
-                    return Some(trimmed.to_string());
-                }
             }
         }
     }
