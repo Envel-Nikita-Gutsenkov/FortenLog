@@ -761,7 +761,7 @@ export async function renderDocs(container) {
                             <h4><div class="screen-icon" style="background:rgba(231,76,60,0.1);">🐛</div>Issues (<code>/issues</code>)</h4>
                             <p>Primary error-triage screen listing issues (grouped Sentry errors) with project selector, status/search/sort filters, density controls and CSV export.</p>
                             <ul>
-                                <li><strong>Issue detail</strong> opens at <code>/issues?issue=&lt;issue_id&gt;&amp;issueProject=&lt;project_id&gt;</code> and shows events, affected users, stack trace and raw payload.</li>
+                                <li><strong>Issue detail</strong> opens at <code>/issues?issue=&lt;issue_id&gt;&amp;issueProject=&lt;project_id&gt;</code> and shows an event navigator, search and facet filters (environment, release, OS, browser, region, event type, IP), tabs (Highlights, Stack Trace, Breadcrumbs, Tags, Context, Events, Users, JSON), stack trace controls (order, in-app only, code context, frame search) and breadcrumb filters.</li>
                                 <li><strong>Triage actions</strong> — mark resolved/unhandled, set <code>resolved_in_version</code>, suppress, delete individual events or clear project data.</li>
                                 <li><strong>Duplicate suppression</strong> — repeated identical fingerprints from the same user are skipped after 50 hits per cache window to prevent runaway spam; the issue still tracks the first hits.</li>
                             </ul>

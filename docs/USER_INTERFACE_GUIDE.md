@@ -19,7 +19,8 @@ A project selector appears where a screen is project-scoped. **Analytics and das
 ## Issues
 
 - Issue list with filters (status, search) and sorting; status and suppression controls, resolved version.
-- Issue detail view with occurrences, affected users (via HWID/distinct id), timeline, metadata (OS, browser, release, environment) and parsed stack frames with in-app/out-of-app hints.
+- Issue detail view with an event navigator (newer/older, copyable event ID), debounced search and facet filters (environment, release, OS, browser, region, event type, IP), and tabs: Highlights, Stack Trace, Breadcrumbs, Tags, Context, Events, Users and raw JSON.
+- Individual event payload metadata (OS, browser, release, environment, request, device/equipment), exception chain, stack frames with in-app/library hints, frame search, order toggle, optional code context and local variables, plus breadcrumb level/category/search/order filters and affected-user search/sorting (via HWID/distinct id).
 - Sample events in an issue with the decompressed JSON payload (when still retained).
 - Actions such as resolving an issue (optionally in a version), unsuppressing, or deleting, depending on permissions. These actions are audited.
 
