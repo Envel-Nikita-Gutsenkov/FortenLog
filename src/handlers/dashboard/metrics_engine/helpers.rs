@@ -45,24 +45,7 @@ pub(super) fn date_to_utc_end(date: NaiveDate) -> DateTime<Utc> {
 /// (Windows / macOS / Linux / capitalized distribution name). Unknown or empty
 /// values return an empty string so the engine can distinguish "no data".
 pub fn normalize_os_name(raw: Option<&str>) -> String {
-    let s = raw.unwrap_or("").trim();
-    if s.is_empty() {
-        return String::new();
-    }
-    let l = s.to_ascii_lowercase();
-    if l.contains("darwin") || l.contains("mac") || l.contains("osx") || l.contains("os x") {
-        "macOS".to_string()
-    } else if l.starts_with("win") || l == "windows" {
-        "Windows".to_string()
-    } else if l.contains("linux") || l.contains("ubuntu") {
-        "Linux".to_string()
-    } else {
-        let mut chars = s.chars();
-        match chars.next() {
-            Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-            None => s.to_string(),
-        }
-    }
+    crate::handlers::ingest::normalize_os(raw.map(|s| s.to_string())).unwrap_or_default()
 }
 
 /// Normalizes a release string like `App@3.2.0+a3160af` to `3.2.0`.

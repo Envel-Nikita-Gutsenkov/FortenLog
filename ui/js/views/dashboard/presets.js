@@ -1,7 +1,10 @@
 // Widget presets, dashboard templates and pure helpers for the Custom Dashboard Builder.
 // Everything here is dependency-free so it can be shared by views and unit tests.
 
+import { getLang, t } from './i18n.js';
+
 export const WIDGET_ENGINE = 'metrics';
+export const CATALOG_ENGINE = 'catalog';
 
 export const PALETTES = [
     {
@@ -176,6 +179,20 @@ const CHART_NAMES = {
 
 export function chartName(chart) {
     return CHART_NAMES[chart] || chart;
+}
+
+const CHART_KINDS = {
+    kpi: ['kpi'],
+    timeseries: ['line', 'bar'],
+    distribution: ['horizontal_bar', 'bar', 'pie', 'doughnut', 'table'],
+    funnel: ['funnel'],
+    table: ['table'],
+    stats: ['table', 'stats'],
+    outcomes: ['bar', 'line']
+};
+
+export function allowedChartsForKind(kind) {
+    return CHART_KINDS[kind] || ['bar', 'line', 'table'];
 }
 
 function selector(overrides = {}) {
@@ -695,6 +712,34 @@ export function createWidgetFromPreset(presetId, projectId) {
     return JSON.parse(JSON.stringify(widget));
 }
 
+/** Build a widget bound to a project metric from the metrics catalog. */
+export function createWidgetFromCatalogMetric(metric, projectId) {
+    if (!metric || !metric.id) return null;
+    const kind = metric.kind || metric.query_kind || '';
+    const allowed = allowedChartsForKind(kind);
+    const chart = metric.chart && allowed.includes(metric.chart) ? metric.chart : (allowed[0] || 'bar');
+    const isKpi = kind === 'kpi' || chart === 'kpi';
+    return normalizeWidget({
+        engine: CATALOG_ENGINE,
+        presetId: '',
+        metricId: metric.id,
+        title: metric.title || metric.id,
+        projectId: projectId || '',
+        kind,
+        chart,
+        unit: metric.unit || 'count',
+        description: metric.description || '',
+        note: '',
+        widthSpan: isKpi ? '1' : '2',
+        heightSpan: isKpi ? 'small' : 'medium',
+        colorPalette: 'neon_grape',
+        showLegend: ['pie', 'doughnut'].includes(chart),
+        showGridlines: ['line', 'bar', 'horizontal_bar'].includes(chart),
+        xAxisLabel: '',
+        yAxisLabel: ''
+    }, projectId || '');
+}
+
 export const PRESET_CATEGORIES = [
     { id: 'all', name: 'All widgets' },
     { id: 'kpi', name: 'KPI' },
@@ -929,6 +974,23 @@ export function normalizeWidget(widget, fallbackProjectId = '') {
     const w = { ...widget };
     const meta = normalizeMeta(w);
 
+    if (w.engine === CATALOG_ENGINE || (typeof w.metricId === 'string' && !w.metric && w.engine !== 'legacy')) {
+        return {
+            ...w,
+            engine: CATALOG_ENGINE,
+            presetId: '',
+            metricId: typeof w.metricId === 'string' ? w.metricId.trim() : '',
+            title: typeof w.title === 'string' && w.title.trim() ? w.title.trim() : '',
+            projectId: w.projectId || fallbackProjectId || '',
+            kind: typeof w.kind === 'string' ? w.kind : '',
+            chart: typeof w.chart === 'string' && w.chart ? w.chart : '',
+            unit: UNITS.some(u => u.id === w.unit) ? w.unit : '',
+            description: typeof w.description === 'string' ? w.description : '',
+            note: typeof w.note === 'string' ? w.note : '',
+            ...meta
+        };
+    }
+
     const isMetric = w.engine === WIDGET_ENGINE
         || (w.metric && typeof w.metric === 'object' && w.metric.query);
     if (isMetric) {
@@ -978,10 +1040,31 @@ export function normalizeWidget(widget, fallbackProjectId = '') {
 }
 
 export function buildMetricRequest(widget, range = {}) {
-    if (!widget || widget.engine !== WIDGET_ENGINE) return null;
+    if (!widget || !widget.projectId) return null;
+    const r = range || {};
+    const lang = r.lang || getLang();
+    const payload = { project_id: widget.projectId };
+    if (r.from) payload.from = r.from;
+    if (r.to) payload.to = r.to;
+    if (['day', 'week', 'month'].includes(r.granularity)) payload.granularity = r.granularity;
+    const filters = {};
+    if (r.filters && typeof r.filters === 'object') {
+        if (r.filters.version) filters.version = r.filters.version;
+        if (r.filters.os) filters.os = r.filters.os;
+    }
+    if (Object.keys(filters).length > 0) payload.filters = filters;
+    payload.lang = lang;
+
+    if (widget.engine === CATALOG_ENGINE) {
+        if (!widget.metricId) return null;
+        payload.metric = widget.metricId;
+        return payload;
+    }
+
+    if (widget.engine !== WIDGET_ENGINE) return null;
     const metric = widget.metric || {};
     const query = normalizeEngineQuery(metric.query);
-    if (!query || !widget.projectId) return null;
+    if (!query) return null;
 
     const metricConfig = {
         id: 'main',
@@ -995,21 +1078,12 @@ export function buildMetricRequest(widget, range = {}) {
     if (metric.description) metricConfig.description = metric.description;
     if (metric.note) metricConfig.note = metric.note;
 
-    const payload = {
-        project_id: widget.projectId,
-        metric: 'main',
-        config: {
-            settings: {},
-            sections: [{ id: 'widget', title: 'Widget' }],
-            metrics: [metricConfig]
-        },
-        lang: 'en'
+    payload.metric = 'main';
+    payload.config = {
+        settings: {},
+        sections: [{ id: 'widget', title: 'Widget' }],
+        metrics: [metricConfig]
     };
-    if (range && range.from) payload.from = range.from;
-    if (range && range.to) payload.to = range.to;
-    if (range && ['day', 'week', 'month'].includes(range.granularity)) {
-        payload.granularity = range.granularity;
-    }
     return payload;
 }
 
@@ -1025,60 +1099,71 @@ export function computeDateRange(rangeKey, now = new Date()) {
 
 export function validateWidgetJSON(parsed, fallbackProjectId = '') {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error('Widget must be a JSON object');
+        throw new Error(t('validate.widgetJsonObject'));
     }
     if (typeof parsed.title !== 'string' || !parsed.title.trim()) {
-        throw new Error('Widget title is required');
+        throw new Error(t('validate.titleRequired'));
     }
     const source = { ...parsed };
     if (!source.projectId) source.projectId = fallbackProjectId;
+
+    if (source.engine === CATALOG_ENGINE) {
+        const normalized = normalizeWidget(source, fallbackProjectId);
+        if (!normalized || !normalized.metricId) {
+            throw new Error(t('validate.metricIdRequired'));
+        }
+        return normalized;
+    }
 
     const looksMetric = source.engine === WIDGET_ENGINE
         || (source.metric && typeof source.metric === 'object' && source.metric.query);
     if (looksMetric) {
         const normalized = normalizeWidget(source, fallbackProjectId);
         if (!normalized) {
-            throw new Error('Unsupported metric query type or invalid query configuration');
+            throw new Error(t('validate.queryUnsupported'));
         }
         return normalized;
     }
 
     if (typeof source.table !== 'string' || !source.table.trim()) {
-        throw new Error('Widget table is required for classic widgets');
+        throw new Error(t('validate.tableRequired'));
     }
     if (typeof source.metric !== 'string' || !source.metric.trim()) {
-        throw new Error('Widget metric is required for classic widgets');
+        throw new Error(t('validate.metricRequired'));
     }
     const normalized = normalizeWidget(source, fallbackProjectId);
-    if (!normalized) throw new Error('Invalid classic widget configuration');
+    if (!normalized) throw new Error(t('validate.classicInvalid'));
     return normalized;
 }
 
 export function validateWidgetDraft(widget) {
-    if (!widget || typeof widget !== 'object') return 'Widget configuration is missing.';
-    if (!widget.title || !widget.title.trim()) return 'Please enter a widget title.';
-    if (!widget.projectId) return 'Please choose a target project.';
+    if (!widget || typeof widget !== 'object') return t('editor.invalidWidget');
+    if (!widget.title || !widget.title.trim()) return t('validate.titleRequired');
+    if (!widget.projectId) return t('validate.chooseProject');
+    if (widget.engine === CATALOG_ENGINE) {
+        return widget.metricId ? '' : t('validate.metricIdRequired');
+    }
     if (widget.engine !== WIDGET_ENGINE) return '';
     const query = widget.metric && widget.metric.query;
-    if (!query || !query.type) return 'Please choose a query type.';
+    if (!query || !query.type) return t('validate.chooseQuery');
     if (query.type === 'distribution' || query.type === 'latest_distribution') {
-        if (!query.dimension || !String(query.dimension).trim()) return 'Please choose a grouping dimension.';
+        if (!query.dimension || !String(query.dimension).trim()) return t('validate.chooseDimension');
     }
     if (query.type === 'funnel') {
         if (!Array.isArray(query.steps) || query.steps.length < 2) {
-            return 'A funnel needs at least two steps.';
+            return t('validate.funnelSteps');
         }
         if (query.steps.some(s => !s.label || !String(s.label).trim())) {
-            return 'Every funnel step needs a label.';
+            return t('validate.funnelLabels');
         }
     }
     if (query.type === 'retention') {
         if (!Array.isArray(query.days) || query.days.length === 0) {
-            return 'Add at least one retention day.';
+            return t('validate.retentionDays');
         }
     }
     if (query.type === 'stats' && !query.field && !(Array.isArray(query.numerator_fields) && query.numerator_fields.length && query.denominator_field)) {
-        return 'Enter a numeric property name.';
+        return t('validate.numericField');
     }
     return '';
 }

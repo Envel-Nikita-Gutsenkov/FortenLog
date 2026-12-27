@@ -24,9 +24,10 @@ use tokio::task;
 
 use crate::handlers::ingest::AppState;
 use super::metrics_engine::{
-    evaluate, localized_metric, normalize_os_name, parse_posthog_version, parse_ram_bytes,
-    parse_sentry_version, validate_config, DashboardConfig, DashboardFilters, Dataset, EventKind,
-    Granularity, Lang, LoadSettings, MetricParams, TelemetryEvent,
+    effective_chart, effective_kind, evaluate, localized_metric, normalize_os_name,
+    parse_posthog_version, parse_ram_bytes, parse_sentry_version, query_kind, validate_config,
+    DashboardConfig, DashboardFilters, Dataset, EventKind, Granularity, Lang, LoadSettings,
+    MetricParams, TelemetryEvent,
 };
 
 #[derive(Deserialize, Debug, Clone, Default)]
@@ -648,6 +649,9 @@ pub async fn get_metrics_catalog(
             .map(|m| {
                 let (title, description, formula, section_title) =
                     localized_metric(m, &config, lang);
+                let implied_kind = query_kind(&m.query);
+                let kind = effective_kind(m, implied_kind);
+                let chart = effective_chart(m, kind);
                 json!({
                     "id": m.id,
                     "section": section_title,
@@ -656,8 +660,9 @@ pub async fn get_metrics_catalog(
                     "description": description,
                     "formula": formula,
                     "unit": m.unit,
-                    "kind": m.kind,
-                    "chart": m.chart,
+                    "kind": kind,
+                    "chart": chart,
+                    "query_kind": implied_kind,
                 })
             })
             .collect();

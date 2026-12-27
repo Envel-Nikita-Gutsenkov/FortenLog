@@ -1,145 +1,253 @@
 import { store } from '../store.js';
-import { DonutChart, BarChart, WorldMap } from '../components.js';
+import { WorldMap } from '../components.js';
 import { escapeHtml, escapeAttr } from '../utils.js';
 
 export function renderAnalytics(container) {
+    const projectId = store.currentProjectId;
+    if (!projectId || projectId === 'all' || projectId === 'none') {
+        renderProjectGate(container);
+        return;
+    }
+
     const stats = store.stats || {};
+    const project = store.projects.find(p => p.id === projectId);
+    const projectName = project ? project.name : 'Project';
     const softwareVersion = (store.systemSettings && store.systemSettings._software_version) || 'CORE';
-    
+
+    const osData = normalizeDistribution(stats.os_distribution);
+    const browserData = normalizeDistribution(stats.browser_distribution);
+    const regionData = normalizeDistribution(stats.region_distribution);
+    const events = normalizeDistribution(stats.custom_events);
+    const releases = Array.isArray(stats.releases) ? stats.releases : [];
+    const totalEvents = events.reduce((sum, item) => sum + item.count, 0);
+
     container.innerHTML = `
-        <div>
-            <div style="display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 40px; border-bottom: 1px solid var(--border); padding-bottom: 20px;">
+        <div class="analytics-view">
+            <div class="analytics-head">
                 <div>
-                    <h1 style="font-size: 32px; font-weight: 800; letter-spacing: -1px; margin-bottom: 8px;">Analytics & Insights</h1>
-                    <p style="color: var(--text-secondary); font-size: 14px;">Real-time telemetry for <b style="color: var(--accent); font-weight: 800;">${escapeHtml(store.projects.find(p => p.id === store.currentProjectId)?.name || 'All Projects')}</b></p>
+                    <h1 class="analytics-title">Analytics &amp; Insights</h1>
+                    <p class="analytics-subtitle">
+                        Telemetry for <b>${escapeHtml(projectName)}</b>
+                    </p>
                 </div>
-                <div style="display: flex; gap: 12px; margin-bottom: 5px;">
-                    <span class="tag-badge" style="padding: 6px 14px; background: rgba(0, 184, 148, 0.1); color: #00b894;">● TELEMETRY ACTIVE</span>
-                    <span class="tag-badge" style="padding: 6px 14px;">v${escapeHtml(softwareVersion)}</span>
+                <div class="analytics-head-badges">
+                    <span class="tag-badge analytics-badge-live">● TELEMETRY ACTIVE</span>
+                    <span class="tag-badge analytics-badge-version">v${escapeHtml(softwareVersion)}</span>
                 </div>
             </div>
-            
-            <div class="dashboard-grid">
-                <div class="card" style="grid-column: span 6;">
-                    <div class="card-header">OS Distribution (Events)</div>
-                    ${BarChart(stats.os_distribution, { height: 200 })}
-                </div>
 
-                <div class="card" style="grid-column: span 6;">
-                    <div class="card-header">Browser Distribution</div>
-                    <div style="display: flex; flex-direction: column; gap: 16px; margin-top: 10px; padding: 20px;">
-                        ${renderProgressBars(stats.browser_distribution)}
+            <div class="analytics-grid">
+                <section class="card analytics-card analytics-span-6">
+                    <div class="card-header">OS Distribution</div>
+                    <div class="analytics-card-body">
+                        ${renderShareBars(osData, {
+                            empty: 'No OS telemetry recorded for this project yet.',
+                            subtitle: 'Share of unique users'
+                        })}
                     </div>
-                </div>
+                </section>
 
-                <div class="card" style="grid-column: span 8;">
-                    <div class="card-header">Regional Market (By IP)</div>
-                    <div style="padding: 20px; height: 480px; width: 100%;">
-                        ${WorldMap(stats.region_distribution || [])}
+                <section class="card analytics-card analytics-span-6">
+                    <div class="card-header">Runtime &amp; Browsers</div>
+                    <div class="analytics-card-body">
+                        ${renderShareBars(browserData, {
+                            empty: 'No browser or runtime telemetry recorded yet.',
+                            subtitle: 'Share of unique users',
+                            labelFor: labelBrowser
+                        })}
                     </div>
-                </div>
+                </section>
 
-                <div class="card" style="grid-column: span 4;">
-                    <div class="card-header">Version Health & Releases</div>
-                    <div style="overflow-x: auto; padding-bottom: 8px; margin: 0 -16px; padding-left: 16px; padding-right: 16px;">
-                        ${(() => {
-                            const showProject = store.currentProjectId === 'all';
-                            return `
-                            <table class="issue-table compact-table" style="width: 100%; min-width: ${showProject ? '620px' : '520px'}; table-layout: fixed;">
-                                <thead>
-                                    <tr>
-                                        <th style="width: ${showProject ? '18%' : '25%'};">Version</th>
-                                        ${showProject ? '<th style="width: 22%;">Project</th>' : ''}
-                                        <th style="width: 13%;">Users</th>
-                                        <th style="width: 17%;">Stability</th>
-                                        <th style="width: ${showProject ? '18%' : '27%'};">Adoption</th>
-                                        <th style="width: 12%;">Status</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    ${(() => {
-                                        const releases = stats.releases || [];
-                                        const totalSessions = releases.reduce((a, b) => a + (b.total_sessions || 0), 0) || 1;
-                                        const serverTarget = store.systemSettings && store.systemSettings.stability_target;
-                                        const stabilityTarget = parseFloat(serverTarget) || parseFloat(localStorage.getItem('fortenlog_stability_target')) || 98.0;
-
-                                        return releases.map(r => {
-                                            const adoption = Math.round(((r.total_sessions || 0) / totalSessions) * 100);
-                                            const stability = r.stability || 100;
-                                            const isHealthy = stability >= stabilityTarget;
-                                            
-                                            return `
-                                                <tr>
-                                                    <td style="white-space: nowrap; text-overflow: ellipsis; overflow: hidden;"><code style="font-size: 11px; background: var(--bg-sub); padding: 4px 8px; border-radius: 4px; border: 1px solid var(--border); color: var(--accent); font-weight: 800;" title="${escapeAttr(r.version)}">${escapeHtml(r.version)}</code></td>
-                                                    ${showProject ? `<td style="white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-size: 11.5px; font-weight: 700; color: var(--text-secondary);" title="${escapeAttr(r.project_name)}">${escapeHtml(r.project_name)}</td>` : ''}
-                                                    <td style="font-weight: 800; color: var(--text-primary); white-space: nowrap;">${r.unique_users || 0}</td>
-                                                    <td style="font-weight: 800; color: ${isHealthy ? '#00b894' : '#d63031'}; white-space: nowrap;">${stability.toFixed(2)}%</td>
-                                                    <td style="white-space: nowrap;">
-                                                        <div style="display: flex; align-items: center; gap: 8px;">
-                                                            <div style="flex: 1; min-width: 35px; height: 6px; background: var(--bg-sub); border-radius: 3px; overflow: hidden;">
-                                                                <div style="width: ${adoption}%; height: 100%; background: var(--accent);"></div>
-                                                            </div>
-                                                            <span style="font-size: 11px; font-weight: 800; width: 30px;">${adoption}%</span>
-                                                        </div>
-                                                    </td>
-                                                    <td style="white-space: nowrap;">
-                                                        <span class="tag-badge" style="color: ${isHealthy ? '#00b894' : '#d63031'}; background: ${isHealthy ? 'rgba(0, 184, 148, 0.1)' : 'rgba(214, 48, 49, 0.1)'}; padding: 3px 8px;">
-                                                            ${isHealthy ? 'HEALTHY' : 'CRITICAL'}
-                                                        </span>
-                                                    </td>
-                                                </tr>
-                                            `;
-                                        }).join('');
-                                    })()}
-                                    ${(!stats.releases || stats.releases.length === 0) ? `<tr><td colspan="${showProject ? '6' : '5'}" style="text-align:center; padding: 40px; color: var(--text-secondary);">No release telemetry found. Ensure your SDK sends release information.</td></tr>` : ''}
-                                </tbody>
-                            </table>
-                            `;
-                        })()}
+                <section class="card analytics-card analytics-span-8">
+                    <div class="card-header">Regional Distribution</div>
+                    <div class="analytics-map-body">
+                        ${WorldMap(regionData)}
                     </div>
-                </div>
+                    <p class="analytics-note">Based on explicit geo context or trusted edge headers (never guessed from IP hashes).</p>
+                </section>
 
-                <div class="card" style="grid-column: span 12;">
+                <section class="card analytics-card analytics-span-4">
+                    <div class="card-header">Version Health &amp; Releases</div>
+                    <div class="analytics-table-wrap">
+                        ${renderReleaseTable(releases)}
+                    </div>
+                </section>
+
+                <section class="card analytics-card analytics-span-12">
                     <div class="card-header">
-                        <span>Project Telemetry Metrics</span>
+                        <span>Telemetry Events Share</span>
+                        ${totalEvents > 0 ? `<span class="analytics-card-meta">${events.length} event types</span>` : ''}
                     </div>
-                    <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 24px; margin-top: 10px;">
-                        ${(stats.custom_events || []).map(e => `
-                            <div class="stat-card" style="padding: 24px; background: var(--bg-sub);">
-                                <div class="label">${escapeHtml(e.name)}</div>
-                                <div class="value">${e.count.toLocaleString()}</div>
-                                <div style="font-size: 11px; color: var(--success); font-weight: 700; margin-top: 4px;">ACTIVE</div>
-                            </div>
-                        `).join('')}
-                        ${(!stats.custom_events || stats.custom_events.length === 0) ? `
-                            <div style="grid-column: span 4; padding: 60px; text-align: center; background: var(--bg-sub); border-radius: 16px; border: 2px dashed var(--border);">
-                                <div class="text-secondary" style="font-weight: 700;">No custom telemetry events recorded for this project yet.</div>
-                            </div>
-                        ` : ''}
+                    <div class="analytics-card-body">
+                        ${renderEventShareCards(events, totalEvents)}
                     </div>
-                </div>
+                </section>
             </div>
-            <div style="height: 100px;"></div> <!-- Spacer for scrolling -->
         </div>
     `;
 }
 
-
-function renderProgressBars(data) {
-    if (!data || data.length === 0) return '<div style="color:var(--text-secondary);">No data</div>';
-    const total = data.reduce((a, b) => a + b.count, 0) || 1;
-    return data.map(d => {
-        const p = Math.round((d.count / total) * 100);
-        return `
-            <div>
-                <div style="display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 6px; font-weight: 600;">
-                    <span>${escapeHtml(d.name)}</span>
-                    <span>${p}%</span>
-                </div>
-                <div style="width: 100%; height: 8px; background: var(--bg-sub); border-radius: 4px; overflow: hidden; border: 1px solid var(--border);">
-                    <div style="width: ${p}%; height: 100%; background: var(--accent); transition: width 0.5s ease;"></div>
+function renderProjectGate(container) {
+    const projects = Array.isArray(store.projects) ? store.projects : [];
+    container.innerHTML = `
+        <div class="analytics-view">
+            <div class="analytics-head">
+                <div>
+                    <h1 class="analytics-title">Analytics &amp; Insights</h1>
+                    <p class="analytics-subtitle">Analytics are available per project. Pick a project to inspect its telemetry.</p>
                 </div>
             </div>
-        `;
-    }).join('');
+            <div class="analytics-gate">
+                ${projects.length === 0 ? `
+                    <div class="analytics-empty-state">
+                        <div class="analytics-empty-title">No projects available</div>
+                        <div class="analytics-empty-text">Create a project first to start collecting telemetry.</div>
+                    </div>
+                ` : `
+                    <div class="analytics-gate-hint">Select a project:</div>
+                    <div class="analytics-project-grid">
+                        ${projects.map(p => `
+                            <button type="button" class="analytics-project-card" data-project-id="${escapeAttr(p.id)}">
+                                <span class="analytics-project-name">${escapeHtml(p.name || p.id)}</span>
+                                <span class="analytics-project-open">Open analytics →</span>
+                            </button>
+                        `).join('')}
+                    </div>
+                `}
+            </div>
+        </div>
+    `;
+
+    container.querySelectorAll('.analytics-project-card').forEach(btn => {
+        btn.onclick = () => {
+            if (typeof window.switchProject === 'function') {
+                window.switchProject(btn.dataset.projectId);
+            }
+        };
+    });
+}
+
+function normalizeDistribution(data) {
+    if (!Array.isArray(data)) return [];
+    return data
+        .map(item => ({
+            name: String(item && item.name !== undefined && item.name !== null ? item.name : '').trim() || 'Unknown',
+            count: Number(item && item.count) || 0
+        }))
+        .filter(item => item.count > 0);
+}
+
+function formatShare(count, total) {
+    if (!total || total <= 0) return '0%';
+    const pct = (count / total) * 100;
+    if (pct >= 10) return `${Math.round(pct)}%`;
+    if (pct >= 1) return `${pct.toFixed(1)}%`;
+    return `${pct.toFixed(2)}%`;
+}
+
+function labelBrowser(name) {
+    return String(name || '').toLowerCase() === 'electron' ? 'Electron (desktop app)' : name;
+}
+
+function renderShareBars(data, options = {}) {
+    const { empty, subtitle = '', labelFor = (x) => x } = options;
+    if (!data || data.length === 0) {
+        return `<div class="analytics-empty-state"><div class="analytics-empty-text">${escapeHtml(empty || 'No data yet.')}</div></div>`;
+    }
+    const total = data.reduce((sum, item) => sum + item.count, 0) || 1;
+    return `
+        ${subtitle ? `<div class="analytics-share-subtitle">${escapeHtml(subtitle)}</div>` : ''}
+        <div class="analytics-bars">
+            ${data.map((item, idx) => {
+                const pct = (item.count / total) * 100;
+                const label = labelFor(item.name);
+                return `
+                    <div class="analytics-bar-row" title="${escapeAttr(label)}: ${escapeAttr(item.count)} users (${escapeAttr(formatShare(item.count, total))})">
+                        <div class="analytics-bar-head">
+                            <span class="analytics-bar-name">${escapeHtml(label)}</span>
+                            <span class="analytics-bar-value">${escapeHtml(formatShare(item.count, total))}</span>
+                        </div>
+                        <div class="analytics-bar-track">
+                            <div class="analytics-bar-fill analytics-bar-fill-${idx % 5}" style="width: ${Math.max(0, Math.min(100, pct)).toFixed(2)}%;"></div>
+                        </div>
+                    </div>
+                `;
+            }).join('')}
+        </div>
+    `;
+}
+
+function renderEventShareCards(events, total) {
+    if (!events || events.length === 0 || total <= 0) {
+        return `<div class="analytics-empty-state"><div class="analytics-empty-text">No custom telemetry events recorded for this project yet.</div></div>`;
+    }
+    return `
+        <div class="analytics-events-grid">
+            ${events.map((event, idx) => {
+                const share = formatShare(event.count, total);
+                const pct = Math.max(0, Math.min(100, (event.count / total) * 100));
+                return `
+                    <div class="analytics-event-card" title="${escapeAttr(event.count)} events">
+                        <div class="analytics-event-top">
+                            <span class="analytics-event-name">${escapeHtml(event.name)}</span>
+                            <span class="analytics-event-pct">${escapeHtml(share)}</span>
+                        </div>
+                        <div class="analytics-event-track">
+                            <div class="analytics-event-fill analytics-bar-fill-${idx % 5}" style="width: ${pct.toFixed(2)}%;"></div>
+                        </div>
+                        <div class="analytics-event-meta">${event.count.toLocaleString()} events</div>
+                    </div>
+                `;
+            }).join('')}
+        </div>
+    `;
+}
+
+function renderReleaseTable(releases) {
+    const totalSessions = releases.reduce((sum, r) => sum + (Number(r.total_sessions) || 0), 0) || 1;
+    const serverTarget = store.systemSettings && store.systemSettings.stability_target;
+    const stabilityTarget = parseFloat(serverTarget) || parseFloat(localStorage.getItem('fortenlog_stability_target')) || 98.0;
+
+    if (releases.length === 0) {
+        return `<div class="analytics-empty-state"><div class="analytics-empty-text">No release telemetry found. Ensure your SDK sends release information.</div></div>`;
+    }
+
+    return `
+        <table class="issue-table compact-table analytics-release-table">
+            <thead>
+                <tr>
+                    <th>Version</th>
+                    <th>Users</th>
+                    <th>Stability</th>
+                    <th>Adoption</th>
+                    <th>Status</th>
+                </tr>
+            </thead>
+            <tbody>
+                ${releases.map(r => {
+                    const stability = Number.isFinite(Number(r.stability)) ? Number(r.stability) : 100;
+                    const adoption = Math.round(((Number(r.total_sessions) || 0) / totalSessions) * 100);
+                    const isHealthy = stability >= stabilityTarget;
+                    return `
+                        <tr>
+                            <td class="analytics-release-version"><code title="${escapeAttr(r.version)}">${escapeHtml(r.version)}</code></td>
+                            <td class="analytics-release-users">${Number(r.unique_users) || 0}</td>
+                            <td class="analytics-release-stability ${isHealthy ? 'is-healthy' : 'is-critical'}">${stability.toFixed(2)}%</td>
+                            <td>
+                                <div class="analytics-adoption">
+                                    <div class="analytics-adoption-track">
+                                        <div class="analytics-adoption-fill" style="width: ${Math.max(0, Math.min(100, adoption))}%;"></div>
+                                    </div>
+                                    <span class="analytics-adoption-value">${adoption}%</span>
+                                </div>
+                            </td>
+                            <td>
+                                <span class="tag-badge analytics-health-badge ${isHealthy ? 'is-healthy' : 'is-critical'}">${isHealthy ? 'HEALTHY' : 'CRITICAL'}</span>
+                            </td>
+                        </tr>
+                    `;
+                }).join('')}
+            </tbody>
+        </table>
+    `;
 }

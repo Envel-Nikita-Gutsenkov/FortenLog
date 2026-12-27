@@ -1,15 +1,15 @@
 import { escapeHtml, escapeAttr } from '../../utils.js';
+import { api } from '../../api.js';
 import {
     WIDGET_ENGINE,
+    CATALOG_ENGINE,
     PALETTES,
     UNITS,
     DIMENSIONS,
     CONDITION_FIELDS,
     CONDITION_OPS,
-    QUERY_TYPES,
-    QUERY_TYPE_LABELS,
     allowedChartsForQuery,
-    chartName,
+    allowedChartsForKind,
     WIDGET_PRESETS,
     PRESET_CATEGORIES,
     createWidgetFromPreset,
@@ -17,6 +17,20 @@ import {
     validateWidgetDraft,
     previewClass
 } from './presets.js';
+import {
+    t,
+    getLang,
+    localizePreset,
+    categoryLabel,
+    chartLabel,
+    paletteLabel,
+    localizeUnits,
+    localizeDimensions,
+    localizeConditionFields,
+    localizeConditionOps,
+    localizedQueryTypes,
+    tItem
+} from './i18n.js';
 
 // ---------------------------------------------------------------------------
 // Modal plumbing
@@ -73,24 +87,25 @@ function previewMarkup(preview) {
 // Preset picker
 // ---------------------------------------------------------------------------
 
-export function openPresetPicker({ projectId, onUsePreset, onEditPreset, onBlank }) {
+export function openPresetPicker({ projectId, catalog = null, onUsePreset, onEditPreset, onBlank, onUseCatalogMetric, onEditCatalogMetric }) {
+    const lang = getLang();
     const content = openModal(`
         <div class="wm-shell">
             <div class="modal-header">
                 <div>
-                    <h2>Add a Widget</h2>
-                    <p class="wm-subtitle">Pick a ready-made visual or start from a blank widget.</p>
+                    <h2>${t('picker.title', {}, lang)}</h2>
+                    <p class="wm-subtitle">${t('picker.subtitle', {}, lang)}</p>
                 </div>
-                <button class="wm-close" id="wm-picker-close" type="button" aria-label="Close">✕</button>
+                <button class="wm-close" id="wm-picker-close" type="button" aria-label="${escapeAttr(t('common.close', {}, lang))}">✕</button>
             </div>
             <div class="wm-picker-toolbar">
-                <input id="wm-picker-search" class="search-input wm-search" type="search" placeholder="Search widgets…" autocomplete="off">
+                <input id="wm-picker-search" class="search-input wm-search" type="search" placeholder="${escapeAttr(t('picker.search', {}, lang))}" autocomplete="off">
                 <div class="wm-chips" id="wm-picker-categories"></div>
             </div>
             <div class="wm-picker-grid" id="wm-picker-grid"></div>
             <div class="wm-footer">
-                <button class="btn" id="wm-picker-blank" type="button">Blank widget</button>
-                <button class="btn" id="wm-picker-cancel" type="button">Cancel</button>
+                <button class="btn" id="wm-picker-blank" type="button">${t('picker.blank', {}, lang)}</button>
+                <button class="btn" id="wm-picker-cancel" type="button">${t('common.cancel', {}, lang)}</button>
             </div>
         </div>
     `, true);
@@ -98,18 +113,27 @@ export function openPresetPicker({ projectId, onUsePreset, onEditPreset, onBlank
 
     let activeCategory = 'all';
     let search = '';
+    let catalogMetrics = (catalog && Array.isArray(catalog.metrics)) ? catalog.metrics.slice() : [];
+    const catalogLoaded = Boolean(catalog && Array.isArray(catalog.metrics));
 
     const grid = content.querySelector('#wm-picker-grid');
     const chips = content.querySelector('#wm-picker-categories');
     const searchInput = content.querySelector('#wm-picker-search');
 
     const renderChips = () => {
-        chips.innerHTML = PRESET_CATEGORIES.map(cat => {
-            const active = cat.id === activeCategory ? ' active' : '';
-            const count = cat.id === 'all'
+        const categories = PRESET_CATEGORIES.map(cat => ({
+            id: cat.id,
+            name: categoryLabel(cat.id, lang) || cat.name,
+            count: cat.id === 'all'
                 ? WIDGET_PRESETS.length
-                : WIDGET_PRESETS.filter(p => p.category === cat.id).length;
-            return `<button type="button" class="wm-chip${active}" data-category="${escapeAttr(cat.id)}">${escapeHtml(cat.name)} <span>${count}</span></button>`;
+                : WIDGET_PRESETS.filter(p => p.category === cat.id).length
+        }));
+        if (projectId) {
+            categories.push({ id: 'catalog', name: t('picker.categoryCatalog', {}, lang), count: catalogMetrics.length });
+        }
+        chips.innerHTML = categories.map(cat => {
+            const active = cat.id === activeCategory ? ' active' : '';
+            return `<button type="button" class="wm-chip${active}" data-category="${escapeAttr(cat.id)}">${escapeHtml(cat.name)} <span>${cat.count}</span></button>`;
         }).join('');
         chips.querySelectorAll('.wm-chip').forEach(btn => {
             btn.onclick = () => {
@@ -122,13 +146,60 @@ export function openPresetPicker({ projectId, onUsePreset, onEditPreset, onBlank
 
     const renderGrid = () => {
         const term = search.trim().toLowerCase();
-        const list = WIDGET_PRESETS.filter(p => {
-            if (activeCategory !== 'all' && p.category !== activeCategory) return false;
-            if (!term) return true;
-            return (p.title + ' ' + p.description + ' ' + (p.badge || '')).toLowerCase().includes(term);
-        });
+        if (activeCategory === 'catalog') {
+            if (catalogLoaded && catalogMetrics.length === 0) {
+                grid.innerHTML = `<div class="wm-empty">${t('picker.projectMetricsEmpty', {}, lang)}</div>`;
+                return;
+            }
+            const list = catalogMetrics.filter(metric => {
+                if (!term) return true;
+                return `${metric.title || ''} ${metric.description || ''} ${metric.id || ''}`.toLowerCase().includes(term);
+            });
+            if (list.length === 0) {
+                grid.innerHTML = `<div class="wm-empty">${t('picker.noMetricsSearch', {}, lang)}</div>`;
+                return;
+            }
+            grid.innerHTML = list.map(metric => `
+                <div class="preset-card catalog-card" data-metric-id="${escapeAttr(metric.id)}">
+                    <div class="preset-card-body">
+                        <div class="preset-card-head">
+                            <span class="preset-badge">${escapeHtml(tItem('badge', metric.kind || 'KPI', metric.kind || 'KPI', lang))}</span>
+                            <span class="preset-cat">${escapeHtml(metric.section || metric.section_id || '')}</span>
+                        </div>
+                        <div class="preset-title">${escapeHtml(metric.title || metric.id)}</div>
+                        <div class="preset-desc">${escapeHtml(metric.description || metric.formula || metric.id)}</div>
+                    </div>
+                    <div class="preset-actions">
+                        <button type="button" class="btn btn-sm preset-add" data-action="add">+ ${t('picker.add', {}, lang)}</button>
+                        <button type="button" class="btn btn-sm preset-customize" data-action="customize">${t('picker.customize', {}, lang)}</button>
+                    </div>
+                </div>
+            `).join('');
+            grid.querySelectorAll('.catalog-card').forEach(card => {
+                const metric = catalogMetrics.find(m => m.id === card.dataset.metricId);
+                if (!metric) return;
+                card.querySelector('[data-action="add"]').onclick = (e) => {
+                    e.stopPropagation();
+                    if (onUseCatalogMetric) onUseCatalogMetric(metric);
+                };
+                card.querySelector('[data-action="customize"]').onclick = (e) => {
+                    e.stopPropagation();
+                    if (onEditCatalogMetric) onEditCatalogMetric(metric);
+                };
+                card.onclick = () => { if (onEditCatalogMetric) onEditCatalogMetric(metric); };
+            });
+            return;
+        }
+
+        const list = WIDGET_PRESETS
+            .map(preset => localizePreset(preset, lang))
+            .filter(preset => {
+                if (activeCategory !== 'all' && preset.category !== activeCategory) return false;
+                if (!term) return true;
+                return `${preset.title || ''} ${preset.description || ''} ${preset.badge || ''}`.toLowerCase().includes(term);
+            });
         if (list.length === 0) {
-            grid.innerHTML = `<div class="wm-empty">No widgets match your search.</div>`;
+            grid.innerHTML = `<div class="wm-empty">${t('picker.empty', {}, lang)}</div>`;
             return;
         }
         grid.innerHTML = list.map(preset => `
@@ -136,15 +207,15 @@ export function openPresetPicker({ projectId, onUsePreset, onEditPreset, onBlank
                 ${previewMarkup(preset.preview)}
                 <div class="preset-card-body">
                     <div class="preset-card-head">
-                        <span class="preset-badge">${escapeHtml(preset.badge || 'Widget')}</span>
-                        <span class="preset-cat">${escapeHtml(preset.category)}</span>
+                        <span class="preset-badge">${escapeHtml(preset.badge || t('picker.badgeWidget', {}, lang))}</span>
+                        <span class="preset-cat">${escapeHtml(preset.categoryName || categoryLabel(preset.category, lang))}</span>
                     </div>
                     <div class="preset-title">${escapeHtml(preset.title)}</div>
                     <div class="preset-desc">${escapeHtml(preset.description)}</div>
                 </div>
                 <div class="preset-actions">
-                    <button type="button" class="btn btn-sm preset-add" data-action="add">+ Add</button>
-                    <button type="button" class="btn btn-sm preset-customize" data-action="customize">Customize</button>
+                    <button type="button" class="btn btn-sm preset-add" data-action="add">+ ${t('picker.add', {}, lang)}</button>
+                    <button type="button" class="btn btn-sm preset-customize" data-action="customize">${t('picker.customize', {}, lang)}</button>
                 </div>
             </div>
         `).join('');
@@ -165,6 +236,24 @@ export function openPresetPicker({ projectId, onUsePreset, onEditPreset, onBlank
         });
     };
 
+    const loadCatalog = async () => {
+        if (!projectId || catalogLoaded) {
+            renderChips();
+            renderGrid();
+            return;
+        }
+        try {
+            const res = await api(`/api/dashboard/metrics/catalog?project_id=${encodeURIComponent(projectId)}&lang=${encodeURIComponent(lang)}`);
+            if (res.status === 200 && res.data && Array.isArray(res.data.metrics)) {
+                catalogMetrics = res.data.metrics;
+            }
+        } catch (_) {
+            catalogMetrics = [];
+        }
+        renderChips();
+        renderGrid();
+    };
+
     searchInput.oninput = () => {
         search = searchInput.value;
         renderGrid();
@@ -177,6 +266,7 @@ export function openPresetPicker({ projectId, onUsePreset, onEditPreset, onBlank
 
     renderChips();
     renderGrid();
+    loadCatalog();
     searchInput.focus();
 }
 
@@ -351,7 +441,7 @@ function upgradeLegacyWidget(w, projectId) {
     return normalizeWidget({
         engine: WIDGET_ENGINE,
         presetId: '',
-        title: w.title || 'Widget',
+        title: w.title || t('common.untitled'),
         projectId: w.projectId || projectId || '',
         metric: {
             id: 'main',
@@ -360,7 +450,7 @@ function upgradeLegacyWidget(w, projectId) {
             chart,
             query,
             description: '',
-            note: w.formula ? `Migrated from formula: ${w.formula}` : ''
+            note: w.formula ? t('legacy.migratedNote', { formula: w.formula }) : ''
         },
         widthSpan: w.widthSpan,
         heightSpan: w.heightSpan,
@@ -479,6 +569,7 @@ export async function configureWidgetModal({
     };
 
     function selectorHtml(target, title, hint = '') {
+        const lang = getLang();
         if (!target || typeof target !== 'object') target = { events: ['*'] };
         if (!Array.isArray(target.events) || target.events.length === 0) target.events = ['*'];
         if (!Array.isArray(target.conditions)) target.conditions = [];
@@ -494,29 +585,29 @@ export async function configureWidgetModal({
             const hideValue = ['exists', 'not_exists'].includes(op);
             return `<div class="wm-cond-row" data-index="${index}">
                 <select class="search-input wm-cond-field">
-                    ${optionsHtml(CONDITION_FIELDS, fieldValue)}
+                    ${optionsHtml(localizeConditionFields(CONDITION_FIELDS, getLang()), fieldValue)}
                 </select>
-                <input class="search-input wm-cond-custom" type="text" placeholder="property key" value="${escapeAttr(customKey)}" style="display:${isProp ? '' : 'none'};">
+                <input class="search-input wm-cond-custom" type="text" placeholder="${escapeAttr(t('sel.propertyKey'))}" value="${escapeAttr(customKey)}" style="display:${isProp ? '' : 'none'};">
                 <select class="search-input wm-cond-op">
-                    ${optionsHtml(CONDITION_OPS, op)}
+                    ${optionsHtml(localizeConditionOps(CONDITION_OPS, getLang()), op)}
                 </select>
-                <input class="search-input wm-cond-value" type="text" placeholder="value" value="${escapeAttr(cond.value === undefined ? '' : cond.value)}" style="display:${hideValue ? 'none' : ''};">
-                <button type="button" class="btn btn-sm btn-danger wm-cond-remove" title="Remove condition">✕</button>
+                <input class="search-input wm-cond-value" type="text" placeholder="${escapeAttr(t('sel.value'))}" value="${escapeAttr(cond.value === undefined ? '' : cond.value)}" style="display:${hideValue ? 'none' : ''};">
+                <button type="button" class="btn btn-sm btn-danger wm-cond-remove" title="${escapeAttr(t('sel.removeCondition'))}">✕</button>
             </div>`;
         }).join('');
 
         return `<div class="wm-selector" data-selector-id="${escapeAttr(id)}">
             <div class="wm-selector-head"><span class="wm-label">${escapeHtml(title)}</span>${hint ? `<span class="wm-hint">${escapeHtml(hint)}</span>` : ''}</div>
             <div class="wm-selector-main">
-                <input class="search-input wm-sel-events" type="text" placeholder="events: * or event_a, event_b" value="${escapeAttr((target.events || ['*']).join(', '))}">
+                <input class="search-input wm-sel-events" type="text" placeholder="${escapeAttr(t('sel.eventsPlaceholder'))}" value="${escapeAttr((target.events || ['*']).join(', '))}">
                 <select class="search-input wm-sel-kind">
-                    <option value=""${!target.event_kind ? ' selected' : ''}>Both sources</option>
-                    <option value="posthog"${target.event_kind === 'posthog' ? ' selected' : ''}>PostHog events</option>
-                    <option value="sentry"${target.event_kind === 'sentry' ? ' selected' : ''}>Sentry errors</option>
+                    <option value=""${!target.event_kind ? ' selected' : ''}>${escapeHtml(t('sel.bothSources'))}</option>
+                    <option value="posthog"${target.event_kind === 'posthog' ? ' selected' : ''}>${escapeHtml(t('sel.posthog'))}</option>
+                    <option value="sentry"${target.event_kind === 'sentry' ? ' selected' : ''}>${escapeHtml(t('sel.sentry'))}</option>
                 </select>
             </div>
             ${conditionsHtml ? `<div class="wm-conditions">${conditionsHtml}</div>` : ''}
-            <button type="button" class="btn btn-sm wm-cond-add">+ Filter condition</button>
+            <button type="button" class="btn btn-sm wm-cond-add">${escapeHtml(t('sel.addCondition'))}</button>
         </div>`;
     }
 
@@ -536,73 +627,75 @@ export async function configureWidgetModal({
                     <div class="wm-list-row wm-step-row" data-index="${index}">
                         <div class="wm-step-head">
                             <span class="wm-step-num">${index + 1}</span>
-                            <input class="search-input wm-step-label" type="text" placeholder="Step label" value="${escapeAttr(step.label || '')}">
-                            <button type="button" class="btn btn-sm btn-danger wm-step-remove" title="Remove step">✕</button>
+                            <input class="search-input wm-step-label" type="text" placeholder="${escapeAttr(t('q.stepLabel'))}" value="${escapeAttr(step.label || '')}">
+                            <button type="button" class="btn btn-sm btn-danger wm-step-remove" title="${escapeAttr(t('q.removeStep'))}">✕</button>
                         </div>
-                        ${selectorHtml(step, 'Events', '')}
+                        ${selectorHtml(step, t('sel.events'), '')}
                     </div>
                 `).join('');
                 return `<div class="wm-list">${rows}</div>
-                    <button type="button" class="btn btn-sm" id="wm-add-step">+ Add funnel step</button>`;
+                    <button type="button" class="btn btn-sm" id="wm-add-step">${escapeHtml(t('q.addStep'))}</button>`;
             }
             case 'retention':
                 return `
-                    ${selectorHtml(q, 'Cohort events', 'First event defines the cohort')}
+                    ${selectorHtml(q, t('sel.cohortEvents'), t('sel.cohortHint'))}
                     <div class="wm-grid-2">
                         <div class="wm-field">
-                            <label class="wm-label">Retention days</label>
+                            <label class="wm-label">${escapeHtml(t('q.retentionDays'))}</label>
                             <input class="search-input" id="wm-q-days" type="text" placeholder="1, 7, 30" value="${escapeAttr((q.days || [1, 7, 30]).join(', '))}">
-                            <span class="wm-hint">Comma separated day offsets.</span>
+                            <span class="wm-hint">${escapeHtml(t('q.retentionHint'))}</span>
                         </div>
                     </div>`;
             case 'latest_distribution':
             case 'distribution': {
                 if (!q.dimension) q.dimension = type === 'distribution' ? 'name' : 'os';
-                const knownDim = DIMENSIONS.some(d => d.id === q.dimension && d.id !== '__custom__');
+                const lang = getLang();
+                const dims = localizeDimensions(DIMENSIONS, lang);
+                const knownDim = dims.some(d => d.id === q.dimension && d.id !== '__custom__');
                 const dimValue = knownDim ? q.dimension : '__custom__';
                 const customDim = knownDim ? '' : q.dimension;
                 const distExtras = type === 'distribution'
-                    ? `<label class="wm-check"><input type="checkbox" id="wm-q-unique"${q.unique_users ? ' checked' : ''}> Count unique users</label>
-                       <label class="wm-check"><input type="checkbox" id="wm-q-firstline"${q.group_first_line ? ' checked' : ''}> Group by first line</label>`
-                    : `<label class="wm-check"><input type="checkbox" id="wm-q-unknown"${q.unknown_label ? ' checked' : ''}> Label unknown values</label>`;
+                    ? `<label class="wm-check"><input type="checkbox" id="wm-q-unique"${q.unique_users ? ' checked' : ''}> ${escapeHtml(t('q.countUnique'))}</label>
+                       <label class="wm-check"><input type="checkbox" id="wm-q-firstline"${q.group_first_line ? ' checked' : ''}> ${escapeHtml(t('q.groupFirstLine'))}</label>`
+                    : `<label class="wm-check"><input type="checkbox" id="wm-q-unknown"${q.unknown_label ? ' checked' : ''}> ${escapeHtml(t('q.labelUnknown'))}</label>`;
                 return `
-                    ${selectorHtml(q, 'Source events', '')}
+                    ${selectorHtml(q, t('sel.sourceEvents'), '')}
                     <div class="wm-grid-2">
                         <div class="wm-field">
-                            <label class="wm-label">Group by dimension</label>
-                            <select class="search-input" id="wm-q-dimension">${optionsHtml(DIMENSIONS, dimValue)}</select>
+                            <label class="wm-label">${escapeHtml(t('q.groupBy'))}</label>
+                            <select class="search-input" id="wm-q-dimension">${optionsHtml(localizeDimensions(DIMENSIONS, getLang()), dimValue)}</select>
                         </div>
                         <div class="wm-field">
-                            <label class="wm-label">Custom dimension field</label>
-                            <input class="search-input" id="wm-q-dimension-custom" type="text" placeholder="e.g. $set:plan or prop:plan" value="${escapeAttr(customDim)}" style="display:${dimValue === '__custom__' ? '' : 'none'};">
+                            <label class="wm-label">${escapeHtml(t('q.customDimension'))}</label>
+                            <input class="search-input" id="wm-q-dimension-custom" type="text" placeholder="${escapeAttr(t('q.customDimensionPlaceholder'))}" value="${escapeAttr(customDim)}" style="display:${dimValue === '__custom__' ? '' : 'none'};">
                         </div>
                         <div class="wm-field">
-                            <label class="wm-label">Limit rows</label>
+                            <label class="wm-label">${escapeHtml(t('q.limitRows'))}</label>
                             <input class="search-input" id="wm-q-limit" type="number" min="1" max="100" value="${escapeAttr(q.limit || (type === 'distribution' ? 10 : 8))}">
                         </div>
                         <div class="wm-field">
-                            <label class="wm-label">Value format</label>
+                            <label class="wm-label">${escapeHtml(t('q.valueFormat'))}</label>
                             <select class="search-input" id="wm-q-format">
-                                <option value=""${!q.format ? ' selected' : ''}>Default numbers</option>
-                                <option value="bytes"${q.format === 'bytes' ? ' selected' : ''}>Bytes</option>
+                                <option value=""${!q.format ? ' selected' : ''}>${escapeHtml(t('q.defaultNumbers'))}</option>
+                                <option value="bytes"${q.format === 'bytes' ? ' selected' : ''}>${escapeHtml(t('q.bytes'))}</option>
                             </select>
                         </div>
                     </div>
                     <div class="wm-checks">
-                        <label class="wm-check"><input type="checkbox" id="wm-q-exclude-empty"${q.exclude_empty ? ' checked' : ''}> Exclude empty values</label>
+                        <label class="wm-check"><input type="checkbox" id="wm-q-exclude-empty"${q.exclude_empty ? ' checked' : ''}> ${escapeHtml(t('q.excludeEmpty'))}</label>
                         ${distExtras}
                     </div>`;
             }
             case 'stats':
                 return `
-                    ${selectorHtml(q, 'Source events', '')}
+                    ${selectorHtml(q, t('sel.sourceEvents'), '')}
                     <div class="wm-grid-2">
                         <div class="wm-field">
-                            <label class="wm-label">Numeric property</label>
+                            <label class="wm-label">${escapeHtml(t('q.numericProperty'))}</label>
                             <input class="search-input" id="wm-q-field" type="text" placeholder="e.g. duration_ms" value="${escapeAttr(q.field || '')}">
                         </div>
                         <div class="wm-field">
-                            <label class="wm-label">Percentiles</label>
+                            <label class="wm-label">${escapeHtml(t('q.percentiles'))}</label>
                             <input class="search-input" id="wm-q-percentiles" type="text" placeholder="50, 95" value="${escapeAttr((q.percentiles || [50, 95]).join(', '))}">
                         </div>
                     </div>`;
@@ -610,31 +703,31 @@ export async function configureWidgetModal({
                 q.active = q.active || selector();
                 q.errors = q.errors || { events: ['*'], event_kind: 'sentry' };
                 return `
-                    ${selectorHtml(q.active, 'Active users', 'Users considered active in the range')}
-                    ${selectorHtml(q.errors, 'Error events', 'Users with at least one matching error are excluded')}`;
+                    ${selectorHtml(q.active, t('sel.activeUsers'), t('sel.activeHint'))}
+                    ${selectorHtml(q.errors, t('sel.errorEvents'), t('sel.errorHint'))}`;
             case 'ratio_series':
                 q.numerator = q.numerator || selector();
                 q.denominator = q.denominator || selector();
                 return `
                     <div class="wm-field">
-                        <label class="wm-label">Series label</label>
+                        <label class="wm-label">${escapeHtml(t('q.seriesLabel'))}</label>
                         <input class="search-input" id="wm-q-label" type="text" value="${escapeAttr(q.label || 'Ratio')}">
                     </div>
-                    ${selectorHtml(q.numerator, 'Numerator events', '')}
-                    ${selectorHtml(q.denominator, 'Denominator events', '')}`;
+                    ${selectorHtml(q.numerator, t('sel.numeratorEvents'), '')}
+                    ${selectorHtml(q.denominator, t('sel.denominatorEvents'), '')}`;
             case 'paired_outcomes':
                 q.start = q.start || selector();
                 q.end = q.end || selector();
                 return `
-                    ${selectorHtml(q.start, 'Start events', '')}
-                    ${selectorHtml(q.end, 'End (conversion) events', '')}
+                    ${selectorHtml(q.start, t('sel.startEvents'), '')}
+                    ${selectorHtml(q.end, t('sel.endEvents'), '')}
                     <div class="wm-grid-2">
                         <div class="wm-field">
-                            <label class="wm-label">Outcome property <span class="wm-hint">(optional)</span></label>
+                            <label class="wm-label">${escapeHtml(t('q.outcomeProperty'))} <span class="wm-hint">${escapeHtml(t('meta.optional'))}</span></label>
                             <input class="search-input" id="wm-q-field" type="text" placeholder="e.g. success" value="${escapeAttr(q.outcome_field || '')}">
                         </div>
                         <div class="wm-field">
-                            <label class="wm-label">Success value</label>
+                            <label class="wm-label">${escapeHtml(t('q.successValue'))}</label>
                             <input class="search-input" id="wm-q-success" type="text" placeholder="true / 1" value="${escapeAttr(q.success_value === undefined ? '' : q.success_value)}">
                         </div>
                     </div>`;
@@ -642,46 +735,46 @@ export async function configureWidgetModal({
                 if (!Array.isArray(q.counters) || q.counters.length === 0) q.counters = [{ label: 'Count', field: 'value' }];
                 const rows = q.counters.map((counter, index) => `
                     <div class="wm-list-row wm-counter-row" data-index="${index}">
-                        <input class="search-input wm-counter-label" type="text" placeholder="Label" value="${escapeAttr(counter.label || '')}">
-                        <input class="search-input wm-counter-field" type="text" placeholder="Property / field" value="${escapeAttr(counter.field || '')}">
-                        <button type="button" class="btn btn-sm btn-danger wm-counter-remove" title="Remove">✕</button>
+                        <input class="search-input wm-counter-label" type="text" placeholder="${escapeAttr(t('q.label'))}" value="${escapeAttr(counter.label || '')}">
+                        <input class="search-input wm-counter-field" type="text" placeholder="${escapeAttr(t('q.propertyField'))}" value="${escapeAttr(counter.field || '')}">
+                        <button type="button" class="btn btn-sm btn-danger wm-counter-remove" title="${escapeAttr(t('q.remove'))}">✕</button>
                     </div>
                 `).join('');
-                return `${selectorHtml(q, 'Source events', '')}
+                return `${selectorHtml(q, t('sel.sourceEvents'), '')}
                     <div class="wm-list">${rows}</div>
-                    <button type="button" class="btn btn-sm" id="wm-add-counter">+ Add counter</button>`;
+                    <button type="button" class="btn btn-sm" id="wm-add-counter">${escapeHtml(t('q.addCounter'))}</button>`;
             }
             case 'sum_series':
                 return `
-                    ${selectorHtml(q, 'Source events', '')}
+                    ${selectorHtml(q, t('sel.sourceEvents'), '')}
                     <div class="wm-field">
-                        <label class="wm-label">Numeric properties</label>
+                        <label class="wm-label">${escapeHtml(t('q.numericProperties'))}</label>
                         <input class="search-input" id="wm-q-fields" type="text" placeholder="duration_ms, size_bytes" value="${escapeAttr((q.fields || []).join(', '))}">
-                        <span class="wm-hint">Comma separated property names.</span>
+                        <span class="wm-hint">${escapeHtml(t('q.commaHint'))}</span>
                     </div>`;
             case 'sum_rows': {
                 if (!Array.isArray(q.rows) || q.rows.length === 0) q.rows = defaultQueryFor(type).rows;
                 const rows = q.rows.map((row, index) => `
                     <div class="wm-list-row wm-row" data-index="${index}">
-                        <input class="search-input wm-row-label" type="text" placeholder="Row label" value="${escapeAttr(row.label || '')}">
-                        <input class="search-input wm-row-fields" type="text" placeholder="fields comma separated" value="${escapeAttr((row.fields || []).join(', '))}">
-                        <button type="button" class="btn btn-sm btn-danger wm-row-remove" title="Remove">✕</button>
+                        <input class="search-input wm-row-label" type="text" placeholder="${escapeAttr(t('q.rowLabel'))}" value="${escapeAttr(row.label || '')}">
+                        <input class="search-input wm-row-fields" type="text" placeholder="${escapeAttr(t('q.rowFields'))}" value="${escapeAttr((row.fields || []).join(', '))}">
+                        <button type="button" class="btn btn-sm btn-danger wm-row-remove" title="${escapeAttr(t('q.remove'))}">✕</button>
                     </div>
                 `).join('');
-                return `${selectorHtml(q, 'Source events', '')}
+                return `${selectorHtml(q, t('sel.sourceEvents'), '')}
                     <div class="wm-list">${rows}</div>
-                    <button type="button" class="btn btn-sm" id="wm-add-row">+ Add row</button>`;
+                    <button type="button" class="btn btn-sm" id="wm-add-row">${escapeHtml(t('q.addRow'))}</button>`;
             }
             case 'percent_of_sum':
                 return `
-                    ${selectorHtml(q, 'Source events', '')}
+                    ${selectorHtml(q, t('sel.sourceEvents'), '')}
                     <div class="wm-grid-2">
                         <div class="wm-field">
-                            <label class="wm-label">Numerator properties</label>
+                            <label class="wm-label">${escapeHtml(t('q.numProperties'))}</label>
                             <input class="search-input" id="wm-q-num-fields" type="text" placeholder="a, b" value="${escapeAttr((q.numerator_fields || []).join(', '))}">
                         </div>
                         <div class="wm-field">
-                            <label class="wm-label">Denominator properties</label>
+                            <label class="wm-label">${escapeHtml(t('q.denProperties'))}</label>
                             <input class="search-input" id="wm-q-den-fields" type="text" placeholder="total" value="${escapeAttr((q.denominator_fields || []).join(', '))}">
                         </div>
                     </div>`;
@@ -690,19 +783,19 @@ export async function configureWidgetModal({
                 const rows = series.map((item, index) => `
                     <div class="wm-list-row wm-series-row" data-index="${index}">
                         <div class="wm-step-head">
-                            <input class="search-input wm-series-label" type="text" placeholder="Series label" value="${escapeAttr(item.label || '')}">
-                            <button type="button" class="btn btn-sm btn-danger wm-series-remove" title="Remove series">✕</button>
+                            <input class="search-input wm-series-label" type="text" placeholder="${escapeAttr(t('q.seriesLabel'))}" value="${escapeAttr(item.label || '')}">
+                            <button type="button" class="btn btn-sm btn-danger wm-series-remove" title="${escapeAttr(t('q.removeSeries'))}">✕</button>
                         </div>
-                        ${selectorHtml(item, 'Events', '')}
+                        ${selectorHtml(item, t('sel.events'), '')}
                     </div>
                 `).join('');
                 return `
-                    ${selectorHtml(q, 'Primary events', '')}
+                    ${selectorHtml(q, t('sel.primaryEvents'), '')}
                     ${rows ? `<div class="wm-list">${rows}</div>` : ''}
-                    <button type="button" class="btn btn-sm" id="wm-add-series">+ Compare additional series</button>`;
+                    <button type="button" class="btn btn-sm" id="wm-add-series">${escapeHtml(t('q.addSeries'))}</button>`;
             }
             default:
-                return selectorHtml(q, 'Source events', '');
+                return selectorHtml(q, t('sel.sourceEvents'), '');
         }
     }
 
@@ -740,7 +833,7 @@ export async function configureWidgetModal({
             const addStep = qc.querySelector('#wm-add-step');
             if (addStep) addStep.onclick = () => {
                 q.steps = Array.isArray(q.steps) ? q.steps : [];
-                q.steps.push({ label: `Step ${q.steps.length + 1}`, events: ['*'] });
+                q.steps.push({ label: t('q.stepN', { n: q.steps.length + 1 }), events: ['*'] });
                 renderQueryFields();
             };
         } else if (type === 'retention') {
@@ -821,7 +914,7 @@ export async function configureWidgetModal({
             const add = qc.querySelector('#wm-add-counter');
             if (add) add.onclick = () => {
                 q.counters = Array.isArray(q.counters) ? q.counters : [];
-                q.counters.push({ label: `Counter ${q.counters.length + 1}`, field: '' });
+                q.counters.push({ label: t('q.counterN', { n: q.counters.length + 1 }), field: '' });
                 renderQueryFields();
             };
         } else if (type === 'sum_series') {
@@ -845,7 +938,7 @@ export async function configureWidgetModal({
             const add = qc.querySelector('#wm-add-row');
             if (add) add.onclick = () => {
                 q.rows = Array.isArray(q.rows) ? q.rows : [];
-                q.rows.push({ label: `Row ${q.rows.length + 1}`, fields: [] });
+                q.rows.push({ label: t('q.rowN', { n: q.rows.length + 1 }), fields: [] });
                 renderQueryFields();
             };
         } else if (type === 'percent_of_sum') {
@@ -869,7 +962,7 @@ export async function configureWidgetModal({
             const add = qc.querySelector('#wm-add-series');
             if (add) add.onclick = () => {
                 q.series = Array.isArray(q.series) ? q.series : [];
-                q.series.push({ label: `Series ${q.series.length + 1}`, events: ['*'] });
+                q.series.push({ label: t('q.seriesN', { n: q.series.length + 1 }), events: ['*'] });
                 renderQueryFields();
             };
         }
@@ -893,7 +986,7 @@ export async function configureWidgetModal({
                 </div>
                 <div class="wm-field">
                     <label class="wm-label" for="wm-unit">Unit</label>
-                    <select class="search-input" id="wm-unit">${optionsHtml(UNITS, draft.metric.unit)}</select>
+                    <select class="search-input" id="wm-unit">${optionsHtml(localizeUnits(UNITS, getLang()), draft.metric.unit)}</select>
                 </div>
                 <div class="wm-field">
                     <label class="wm-label" for="wm-chart">Chart type</label>
@@ -943,11 +1036,11 @@ export async function configureWidgetModal({
                 <label class="wm-label">Color palette</label>
                 <div class="wm-palettes" id="wm-palettes">
                     ${PALETTES.map(p => `
-                        <button type="button" class="wm-palette${draft.colorPalette === p.id ? ' active' : ''}" data-palette="${escapeAttr(p.id)}" title="${escapeAttr(p.name)}">
+                        <button type="button" class="wm-palette${draft.colorPalette === p.id ? ' active' : ''}" data-palette="${escapeAttr(p.id)}" title="${escapeAttr(paletteLabel(p, getLang()))}">
                             <span class="wm-palette-swatches">
                                 ${p.colors.slice(0, 4).map(c => `<i style="background:${escapeAttr(c)}"></i>`).join('')}
                             </span>
-                            <span>${escapeHtml(p.name)}</span>
+                            <span>${escapeHtml(paletteLabel(p, getLang()))}</span>
                         </button>
                     `).join('')}
                 </div>
@@ -961,7 +1054,7 @@ export async function configureWidgetModal({
         const chartSelect = container.querySelector('#wm-chart');
         const updateChartOptions = (type, selected) => {
             const allowed = allowedChartsForQuery(type);
-            chartSelect.innerHTML = allowed.map(c => `<option value="${escapeAttr(c)}"${c === selected ? ' selected' : ''}>${escapeHtml(chartName(c))}</option>`).join('');
+            chartSelect.innerHTML = allowed.map(c => `<option value="${escapeAttr(c)}"${c === selected ? ' selected' : ''}>${escapeHtml(chartLabel(c, getLang()))}</option>`).join('');
         };
 
         updateChartOptions(getQuery().type, draft.metric.chart);
@@ -1009,7 +1102,7 @@ export async function configureWidgetModal({
                     <div class="wm-field">
                         <label class="wm-label" for="wm-query-type">What should this widget calculate?</label>
                         <select class="search-input" id="wm-query-type">
-                            ${optionsHtml(QUERY_TYPES.map(t => ({ id: t, name: QUERY_TYPE_LABELS[t] || t })), type)}
+                            ${optionsHtml(localizedQueryTypes(getLang()), type)}
                         </select>
                     </div>
                     <div id="wm-query-fields"></div>
@@ -1105,12 +1198,12 @@ export async function configureWidgetModal({
                     <div class="wm-field">
                         <label class="wm-label" for="wm-legacy-chart">Chart type</label>
                         <select class="search-input" id="wm-legacy-chart">
-                            ${optionsHtml(chartChoices.map(c => ({ id: c, name: chartName(c) || c })), legacy.chartType)}
+                            ${optionsHtml(chartChoices.map(c => ({ id: c, name: chartLabel(c, getLang()) })), legacy.chartType)}
                         </select>
                     </div>
                     <div class="wm-field">
                         <label class="wm-label">Color palette</label>
-                        <select class="search-input" id="wm-legacy-palette">${optionsHtml(PALETTES, legacy.colorPalette)}</select>
+                        <select class="search-input" id="wm-legacy-palette">${optionsHtml(PALETTES.map(p => ({ id: p.id, name: paletteLabel(p, getLang()) })), legacy.colorPalette)}</select>
                     </div>
                 </div>
                 <div class="wm-grid-2">

@@ -7,34 +7,41 @@ pub fn calculate_hash(data: &[u8]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-pub fn resolve_region(ip: &Option<String>) -> Option<String> {
-    let ip = match ip {
-        Some(s) => s,
-        None => return Some("US".to_string()),
-    };
-    if ip.starts_with("127.") || ip == "::1" || ip == "localhost" {
-        return Some("US".to_string()); // Default local testing to US to avoid Russia dominance
+/// Validates a two-letter ISO country code supplied by an edge proxy or the
+/// client geo context. Returns `None` for missing/invalid values instead of
+/// inventing a location from the IP address.
+pub fn normalize_country_code(raw: Option<&str>) -> Option<String> {
+    let code = raw?.trim().to_ascii_uppercase();
+    if code.len() == 2
+        && code.chars().all(|c| c.is_ascii_alphabetic())
+        && code != "XX"
+        && code != "T1"
+    {
+        Some(code)
+    } else {
+        None
     }
-    let sum: u8 = ip.split('.').filter_map(|s| s.parse::<u8>().ok()).sum();
-    match sum % 16 {
-        0 => Some("US".to_string()),
-        1 => Some("DE".to_string()),
-        2 => Some("GB".to_string()),
-        3 => Some("FR".to_string()),
-        4 => Some("JP".to_string()),
-        5 => Some("IN".to_string()),
-        6 => Some("BR".to_string()),
-        7 => Some("AU".to_string()),
-        8 => Some("CA".to_string()),
-        9 => Some("UA".to_string()),
-        10 => Some("KZ".to_string()),
-        11 => Some("BY".to_string()),
-        12 => Some("NL".to_string()),
-        13 => Some("IT".to_string()),
-        14 => Some("ES".to_string()),
-        15 => Some("SE".to_string()),
-        _ => Some("US".to_string()),
+}
+
+/// Resolves a coarse country code from an explicit geo value (payload context)
+/// or a trusted edge header (Cloudflare / reverse proxy). Never derives a fake
+/// location from the IP hash.
+pub fn resolve_region(
+    headers: Option<&axum::http::HeaderMap>,
+    explicit: Option<&str>,
+) -> Option<String> {
+    if let Some(code) = normalize_country_code(explicit) {
+        return Some(code);
     }
+    let headers = headers?;
+    for name in ["cf-ipcountry", "x-country-code", "x-geoip-country"] {
+        if let Some(value) = headers.get(name).and_then(|v| v.to_str().ok()) {
+            if let Some(code) = normalize_country_code(Some(value)) {
+                return Some(code);
+            }
+        }
+    }
+    None
 }
 
 pub fn mask_os_paths(text: &str) -> String {
@@ -171,30 +178,122 @@ mod tests {
         assert_eq!(data["properties"]["button_name"], "checkout");
         assert_eq!(data["properties"]["$session_id"], serde_json::Value::Null);
     }
+
+    #[test]
+    fn test_normalize_os_and_browser() {
+        assert_eq!(normalize_os(Some("darwin".into())).as_deref(), Some("macOS"));
+        assert_eq!(normalize_os(Some("Windows 11".into())).as_deref(), Some("Windows"));
+        assert_eq!(normalize_os(Some("Ubuntu 24.04".into())).as_deref(), Some("Linux"));
+        // Electron is a runtime, not an OS.
+        assert_eq!(normalize_os(Some("Electron/30.0".into())), None);
+        assert_eq!(normalize_os(Some("Electron (Linux)".into())).as_deref(), Some("Linux"));
+
+        assert_eq!(normalize_browser(Some("Electron/30.1".into())).as_deref(), Some("Electron"));
+        assert_eq!(normalize_browser(Some("Chrome/124".into())).as_deref(), Some("Chrome"));
+        assert_eq!(normalize_browser(Some("Edg/124".into())).as_deref(), Some("Edge"));
+        assert_eq!(normalize_browser(Some("  ".into())), None);
+
+        assert_eq!(normalize_country_code(Some("de")).as_deref(), Some("DE"));
+        assert_eq!(normalize_country_code(Some("XX")), None);
+        assert_eq!(normalize_country_code(Some("T1")), None);
+    }
 }
 
 pub fn normalize_os(os: Option<String>) -> Option<String> {
-    let os_str = match os {
-        Some(ref s) => s.trim().to_lowercase(),
+    let raw = match os {
+        Some(ref s) => s.trim(),
         None => return None,
     };
-    if os_str.contains("win") || os_str == "win32" || os_str == "win64" {
-        Some("Windows".to_string())
-    } else if os_str.contains("darwin") || os_str.contains("mac") || os_str.contains("os x") || os_str.contains("osx") || os_str.contains("apple") {
+    if raw.is_empty() {
+        return None;
+    }
+    let os_str = raw.to_ascii_lowercase();
+    if os_str.contains("darwin")
+        || os_str.contains("mac")
+        || os_str.contains("os x")
+        || os_str.contains("osx")
+        || os_str.contains("apple")
+    {
         Some("macOS".to_string())
-    } else if os_str.contains("linux") || os_str.contains("ubuntu") || os_str.contains("debian") {
+    } else if os_str == "win"
+        || os_str.starts_with("win")
+        || os_str.contains("windows")
+    {
+        Some("Windows".to_string())
+    } else if os_str.contains("linux")
+        || os_str.contains("ubuntu")
+        || os_str.contains("debian")
+        || os_str.contains("fedora")
+        || os_str.contains("centos")
+        || os_str.contains("red hat")
+        || os_str.contains("rhel")
+        || os_str.contains("arch")
+        || os_str.contains("manjaro")
+        || os_str.contains("mint")
+        || os_str.contains("suse")
+        || os_str.contains("gentoo")
+        || os_str.contains("alpine")
+        || os_str.contains("kali")
+        || os_str.contains("rocky")
+        || os_str.contains("almalinux")
+        || os_str.contains("nixos")
+        || os_str.contains("raspbian")
+        || os_str.contains("pop!_os")
+    {
         Some("Linux".to_string())
+    } else if os_str.contains("android") {
+        Some("Android".to_string())
+    } else if os_str.contains("ios") || os_str.contains("iphone") || os_str.contains("ipad") {
+        Some("iOS".to_string())
+    } else if os_str.contains("chromeos") || os_str.contains("chrome os") {
+        Some("ChromeOS".to_string())
+    } else if os_str.contains("electron") {
+        // Electron is a runtime, not an operating system; don't surface it as an OS.
+        None
     } else {
-        if os_str.is_empty() {
-            None
-        } else {
-            let mut chars = os_str.chars();
-            match chars.next() {
-                None => None,
-                Some(f) => Some(f.to_uppercase().collect::<String>() + chars.as_str()),
-            }
+        let mut chars = raw.chars();
+        match chars.next() {
+            None => None,
+            Some(f) => Some(f.to_uppercase().collect::<String>() + chars.as_str()),
         }
     }
+}
+
+/// Canonicalizes browser names reported by SDKs. Electron reports separate
+/// renderer/main process names (and sometimes a bare Chromium name), which
+/// should collapse into a single `Electron` entry.
+pub fn normalize_browser(browser: Option<String>) -> Option<String> {
+    let raw = browser?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("electron") {
+        return Some("Electron".to_string());
+    }
+    if lower.contains("edge") || lower.contains("edg") {
+        return Some("Edge".to_string());
+    }
+    if lower.contains("opera") || lower.starts_with("opr") {
+        return Some("Opera".to_string());
+    }
+    if lower.contains("firefox") || lower.contains("fxios") {
+        return Some("Firefox".to_string());
+    }
+    if lower.contains("safari") && !lower.contains("chrome") {
+        return Some("Safari".to_string());
+    }
+    if lower.contains("chrome") || lower.contains("chromium") {
+        return Some("Chrome".to_string());
+    }
+    if lower.contains("samsung") {
+        return Some("Samsung Internet".to_string());
+    }
+    if lower.contains("msie") || lower.contains("internet explorer") {
+        return Some("Internet Explorer".to_string());
+    }
+    Some(trimmed.to_string())
 }
 
 pub fn get_client_ip(headers: &axum::http::HeaderMap, socket_addr: &std::net::SocketAddr) -> String {

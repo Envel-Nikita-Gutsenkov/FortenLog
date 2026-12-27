@@ -47,23 +47,43 @@ pub async fn v1_get_stats(
             100.0
         };
 
-        // Top OS breakdown
-        let mut os_stmt = conn.prepare(
-            "SELECT os, COUNT(*) as c FROM events WHERE os IS NOT NULL GROUP BY os ORDER BY c DESC LIMIT 10"
-        ).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let top_os: Vec<Value> = os_stmt
-            .query_map([], |row| Ok(json!({ "os": row.get::<_,String>(0)?, "count": row.get::<_,i64>(1)? })))
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-            .flatten().collect();
+        // Top OS breakdown (normalized so distro names collapse into Linux)
+        let mut os_totals: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+        {
+            let mut os_stmt = conn.prepare(
+                "SELECT os, COUNT(*) as c FROM events WHERE os IS NOT NULL GROUP BY os"
+            ).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            let rows = os_stmt.query_map([], |row| Ok((row.get::<_,String>(0)?, row.get::<_,i64>(1)?)))
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            for (name, count) in rows.flatten() {
+                if let Some(key) = crate::handlers::ingest::normalize_os(Some(name)) {
+                    *os_totals.entry(key).or_insert(0) += count;
+                }
+            }
+        }
+        let mut top_os: Vec<(String, i64)> = os_totals.into_iter().collect();
+        top_os.sort_by(|a, b| b.1.cmp(&a.1));
+        top_os.truncate(10);
+        let top_os: Vec<Value> = top_os.into_iter().map(|(k, c)| json!({ "os": k, "count": c })).collect();
 
-        // Top browser breakdown
-        let mut br_stmt = conn.prepare(
-            "SELECT browser, COUNT(*) as c FROM events WHERE browser IS NOT NULL GROUP BY browser ORDER BY c DESC LIMIT 10"
-        ).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let top_browser: Vec<Value> = br_stmt
-            .query_map([], |row| Ok(json!({ "browser": row.get::<_,String>(0)?, "count": row.get::<_,i64>(1)? })))
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-            .flatten().collect();
+        // Top browser breakdown (Electron process variants collapse into Electron)
+        let mut browser_totals: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+        {
+            let mut br_stmt = conn.prepare(
+                "SELECT browser, COUNT(*) as c FROM events WHERE browser IS NOT NULL GROUP BY browser"
+            ).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            let rows = br_stmt.query_map([], |row| Ok((row.get::<_,String>(0)?, row.get::<_,i64>(1)?)))
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            for (name, count) in rows.flatten() {
+                if let Some(key) = crate::handlers::ingest::normalize_browser(Some(name)) {
+                    *browser_totals.entry(key).or_insert(0) += count;
+                }
+            }
+        }
+        let mut top_browser_raw: Vec<(String, i64)> = browser_totals.into_iter().collect();
+        top_browser_raw.sort_by(|a, b| b.1.cmp(&a.1));
+        top_browser_raw.truncate(10);
+        let top_browser: Vec<Value> = top_browser_raw.into_iter().map(|(k, c)| json!({ "browser": k, "count": c })).collect();
 
         // Top release breakdown
         let mut rel_stmt = conn.prepare(

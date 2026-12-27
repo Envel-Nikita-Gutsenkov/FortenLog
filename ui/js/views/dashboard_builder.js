@@ -12,12 +12,22 @@ import {
     WIDGET_PRESETS,
     DASHBOARD_TEMPLATES,
     createWidgetFromPreset,
+    createWidgetFromCatalogMetric,
     createTemplateWidgets,
     normalizeWidget,
     validateWidgetJSON,
     computeDateRange,
     previewClass
 } from './dashboard/presets.js';
+import {
+    t,
+    initLang,
+    setLang,
+    getLang,
+    syncDocumentLang,
+    localizePreset,
+    localizeTemplate
+} from './dashboard/i18n.js';
 
 if (!window.activeDashboardCharts) {
     window.activeDashboardCharts = {};
@@ -29,51 +39,61 @@ export async function renderDashboardBuilder() {
     const container = document.getElementById('view-content');
     if (!container) return;
 
+    initLang();
+    syncDocumentLang();
+
     container.innerHTML = `
         <div class="view-header builder-header">
             <div>
-                <h1 class="view-title">Custom Dashboard Builder</h1>
-                <p class="view-subtitle">Compose visual telemetry reports from templates, presets or custom queries.</p>
+                <h1 class="view-title">${t('builder.title')}</h1>
+                <p class="view-subtitle">${t('builder.subtitle')}</p>
             </div>
         </div>
 
         <div class="builder-toolbar card">
             <div class="builder-toolbar-row">
                 <div class="builder-control">
-                    <label class="highlight-label" for="builder-project">Project</label>
+                    <label class="highlight-label" for="builder-project">${t('builder.project')}</label>
                     <select id="builder-project" class="search-input builder-select"></select>
                 </div>
                 <div class="builder-control builder-control-grow">
-                    <label class="highlight-label" for="builder-dashboard">Dashboard</label>
+                    <label class="highlight-label" for="builder-dashboard">${t('builder.dashboard')}</label>
                     <select id="builder-dashboard" class="search-input builder-select"></select>
                 </div>
                 <div class="builder-control">
-                    <label class="highlight-label" for="builder-range">Time range</label>
+                    <label class="highlight-label" for="builder-range">${t('builder.range')}</label>
                     <select id="builder-range" class="search-input builder-select">
-                        <option value="7d">Last 7 days</option>
-                        <option value="30d" selected>Last 30 days</option>
-                        <option value="90d">Last 90 days</option>
-                        <option value="all">All time</option>
+                        <option value="7d">${t('builder.range7d')}</option>
+                        <option value="30d" selected>${t('builder.range30d')}</option>
+                        <option value="90d">${t('builder.range90d')}</option>
+                        <option value="all">${t('builder.rangeAll')}</option>
                     </select>
                 </div>
                 <div class="builder-control">
-                    <label class="highlight-label" for="builder-granularity">Granularity</label>
+                    <label class="highlight-label" for="builder-granularity">${t('builder.granularity')}</label>
                     <select id="builder-granularity" class="search-input builder-select">
-                        <option value="day" selected>Daily</option>
-                        <option value="week">Weekly</option>
-                        <option value="month">Monthly</option>
+                        <option value="day" selected>${t('builder.day')}</option>
+                        <option value="week">${t('builder.week')}</option>
+                        <option value="month">${t('builder.month')}</option>
+                    </select>
+                </div>
+                <div class="builder-control">
+                    <label class="highlight-label" for="builder-lang">${t('builder.language')}</label>
+                    <select id="builder-lang" class="search-input builder-select">
+                        <option value="ru"${getLang() === 'ru' ? ' selected' : ''}>Русский</option>
+                        <option value="en"${getLang() === 'en' ? ' selected' : ''}>English</option>
                     </select>
                 </div>
             </div>
             <div class="builder-toolbar-row builder-actions-row">
-                <button type="button" class="btn" id="builder-new-template">Templates</button>
-                <button type="button" class="btn" id="builder-refresh">↻ Refresh</button>
+                <button type="button" class="btn" id="builder-new-template">${t('builder.templates')}</button>
+                <button type="button" class="btn" id="builder-refresh">${t('builder.refresh')}</button>
                 <div class="builder-actions-spacer"></div>
-                <button type="button" class="btn" id="builder-export-json">Export JSON</button>
-                <button type="button" class="btn" id="builder-import-json">Import JSON</button>
-                <button type="button" class="btn btn-danger" id="builder-delete-dashboard" disabled>Delete</button>
-                <button type="button" class="btn" id="builder-save-dashboard">Save Dashboard</button>
-                <button type="button" class="btn btn-primary" id="builder-add-widget">+ Add Widget</button>
+                <button type="button" class="btn" id="builder-export-json">${t('builder.exportJson')}</button>
+                <button type="button" class="btn" id="builder-import-json">${t('builder.importJson')}</button>
+                <button type="button" class="btn btn-danger" id="builder-delete-dashboard" disabled>${t('builder.delete')}</button>
+                <button type="button" class="btn" id="builder-save-dashboard">${t('builder.saveDashboard')}</button>
+                <button type="button" class="btn btn-primary" id="builder-add-widget">${t('builder.addWidget')}</button>
             </div>
             <div class="builder-status" id="builder-status" role="status" aria-live="polite"></div>
         </div>
@@ -196,7 +216,7 @@ export async function renderDashboardBuilder() {
         copy.title = `${(copy.title || 'Widget').replace(/ \(copy\)$/, '')} (copy)`;
         widgets.splice(index + 1, 0, copy);
         await renderAllWidgets();
-        setStatus('Widget duplicated', 'success');
+        setStatus(t('builder.statusWidgetDuplicated'), 'success');
     };
 
     const editWidget = async (index) => {
@@ -212,15 +232,15 @@ export async function renderDashboardBuilder() {
     };
 
     const applyTemplate = async (templateId, replaceExisting = false) => {
-        const template = DASHBOARD_TEMPLATES.find(t => t.id === templateId);
+        const template = localizeTemplate(DASHBOARD_TEMPLATES.find(tpl => tpl.id === templateId), getLang());
         if (!template) return;
         if (replaceExisting && widgets.length > 0) {
-            const ok = window.confirm(`Replace the current ${widgets.length} widget(s) with the "${template.name}" template?`);
+            const ok = window.confirm(t('builder.confirmReplaceTemplate', { count: widgets.length, name: template.name }));
             if (!ok) return;
         }
         const created = createTemplateWidgets(templateId, currentProjectId);
         if (created.length === 0) {
-            setStatus('Template has no widgets', 'error');
+            setStatus(t('builder.statusTemplateNoWidgets'), 'error');
             return;
         }
         widgets = created;
@@ -229,7 +249,7 @@ export async function renderDashboardBuilder() {
         if (selectDashboard) selectDashboard.value = '';
         closeModal();
         await renderAllWidgets();
-        setStatus(`Applied template "${template.name}" — save the dashboard to keep it`, 'success');
+        setStatus(t('builder.statusTemplateApplied', { name: template.name }), 'success');
     };
 
     const quickAddPreset = async (presetId) => {
@@ -237,7 +257,7 @@ export async function renderDashboardBuilder() {
         if (!widget) return;
         widgets.push(widget);
         await renderAllWidgets();
-        setStatus('Widget added', 'success');
+        setStatus(t('builder.statusWidgetAdded'), 'success');
     };
 
     // -----------------------------------------------------------------------
@@ -245,40 +265,43 @@ export async function renderDashboardBuilder() {
     // -----------------------------------------------------------------------
 
     const renderEmptyState = () => {
-        const templatesHtml = DASHBOARD_TEMPLATES.map(tpl => `
+        const lang = getLang();
+        const templates = DASHBOARD_TEMPLATES.map(tpl => localizeTemplate(tpl, lang));
+        const presets = WIDGET_PRESETS.map(preset => localizePreset(preset, lang));
+        const templatesHtml = templates.map(tpl => `
             <div class="template-card" data-template="${escapeAttr(tpl.id)}" style="--preset-accent:${escapeAttr(tpl.accent || '#6c5ce7')}">
                 ${previewMarkup(tpl.preview)}
                 <div class="template-card-body">
                     <div class="template-title">${escapeHtml(tpl.name)}</div>
                     <div class="template-desc">${escapeHtml(tpl.description)}</div>
-                    <div class="template-meta">${tpl.presets.length} widgets</div>
+                    <div class="template-meta">${t('builder.widgetsCount', { count: tpl.presets.length })}</div>
                 </div>
-                <button type="button" class="btn btn-primary btn-sm template-use" data-template="${escapeAttr(tpl.id)}">Use template</button>
+                <button type="button" class="btn btn-primary btn-sm template-use" data-template="${escapeAttr(tpl.id)}">${t('builder.useTemplate')}</button>
             </div>
         `).join('');
 
-        const quickPresetsHtml = WIDGET_PRESETS.map(preset => `
+        const quickPresetsHtml = presets.map(preset => `
             <button type="button" class="quick-preset" data-preset="${escapeAttr(preset.id)}" style="--preset-accent:${escapeAttr(preset.accent || '#6c5ce7')}">
                 ${previewMarkup(preset.preview)}
                 <span class="quick-preset-title">${escapeHtml(preset.title)}</span>
-                <span class="quick-preset-badge">${escapeHtml(preset.badge || 'Widget')}</span>
+                <span class="quick-preset-badge">${escapeHtml(preset.badge || t('picker.badgeWidget'))}</span>
             </button>
         `).join('');
 
         grid.innerHTML = `
             <div class="builder-empty">
                 <div class="builder-empty-head">
-                    <h2>Start with a ready-made dashboard</h2>
-                    <p>Pick a template to get KPIs, trends, breakdowns and reliability panels in one click. Everything can be edited afterwards.</p>
+                    <h2>${t('builder.emptyTitle')}</h2>
+                    <p>${t('builder.emptyText')}</p>
                 </div>
                 <div class="builder-templates">${templatesHtml}</div>
                 <div class="builder-start-row">
-                    <button type="button" class="btn" id="builder-empty-add">+ Start with a single widget</button>
-                    <button type="button" class="btn btn-ghost" id="builder-empty-save">Save empty dashboard</button>
+                    <button type="button" class="btn" id="builder-empty-add">${t('builder.emptyAdd')}</button>
+                    <button type="button" class="btn btn-ghost" id="builder-empty-save">${t('builder.emptySave')}</button>
                 </div>
                 <div class="builder-section-head">
-                    <h3>Quick widgets</h3>
-                    <span class="builder-section-hint">Click any widget to add it instantly</span>
+                    <h3>${t('builder.quickWidgets')}</h3>
+                    <span class="builder-section-hint">${t('builder.quickHint')}</span>
                 </div>
                 <div class="builder-quick-presets">${quickPresetsHtml}</div>
             </div>
@@ -302,26 +325,28 @@ export async function renderDashboardBuilder() {
     };
 
     const openTemplatePicker = () => {
+        const lang = getLang();
+        const templates = DASHBOARD_TEMPLATES.map(tpl => localizeTemplate(tpl, lang));
         const content = openModal(`
             <div class="wm-shell">
                 <div class="modal-header">
                     <div>
-                        <h2>Dashboard Templates</h2>
-                        <p class="wm-subtitle">Start from a curated set of widgets. You can customize everything later.</p>
+                        <h2>${t('builder.templatesTitle')}</h2>
+                        <p class="wm-subtitle">${t('builder.templatesSubtitle')}</p>
                     </div>
-                    <button class="wm-close" id="tpl-close" type="button" aria-label="Close">✕</button>
+                    <button class="wm-close" id="tpl-close" type="button" aria-label="${escapeAttr(t('common.close'))}">✕</button>
                 </div>
                 <div class="wm-body">
                     <div class="builder-templates builder-templates-modal">
-                        ${DASHBOARD_TEMPLATES.map(tpl => `
+                        ${templates.map(tpl => `
                             <div class="template-card" data-template="${escapeAttr(tpl.id)}" style="--preset-accent:${escapeAttr(tpl.accent || '#6c5ce7')}">
                                 ${previewMarkup(tpl.preview)}
                                 <div class="template-card-body">
                                     <div class="template-title">${escapeHtml(tpl.name)}</div>
                                     <div class="template-desc">${escapeHtml(tpl.description)}</div>
-                                    <div class="template-meta">${tpl.presets.length} widgets</div>
+                                    <div class="template-meta">${t('builder.widgetsCount', { count: tpl.presets.length })}</div>
                                 </div>
-                                <button type="button" class="btn btn-primary btn-sm template-use" data-template="${escapeAttr(tpl.id)}">Use template</button>
+                                <button type="button" class="btn btn-primary btn-sm template-use" data-template="${escapeAttr(tpl.id)}">${t('builder.useTemplate')}</button>
                             </div>
                         `).join('')}
                     </div>
@@ -340,26 +365,26 @@ export async function renderDashboardBuilder() {
     // -----------------------------------------------------------------------
 
     const openSaveDialog = () => {
-        const suggested = currentDashboardName || 'My Analytics Dashboard';
+        const suggested = currentDashboardName || t('builder.dashboardNamePlaceholder');
         const content = openModal(`
             <div class="wm-shell">
                 <div class="modal-header">
                     <div>
-                        <h2>${currentDashboardId ? 'Save Dashboard' : 'New Dashboard'}</h2>
-                        <p class="wm-subtitle">${widgets.length} widget(s) · project: ${escapeHtml(currentProjectId || '—')}</p>
+                        <h2>${currentDashboardId ? t('builder.saveDashboardTitle') : t('builder.newDashboard')}</h2>
+                        <p class="wm-subtitle">${t('builder.widgetsProjectMeta', { count: widgets.length, project: currentProjectId || '—' })}</p>
                     </div>
-                    <button class="wm-close" id="sd-close" type="button" aria-label="Close">✕</button>
+                    <button class="wm-close" id="sd-close" type="button" aria-label="${escapeAttr(t('common.close'))}">✕</button>
                 </div>
                 <div class="wm-body">
                     <div class="wm-field">
-                        <label class="wm-label" for="sd-name">Dashboard name</label>
-                        <input class="search-input" id="sd-name" type="text" maxlength="120" value="${escapeAttr(suggested)}" placeholder="My Analytics Dashboard">
+                        <label class="wm-label" for="sd-name">${t('builder.dashboardName')}</label>
+                        <input class="search-input" id="sd-name" type="text" maxlength="120" value="${escapeAttr(suggested)}" placeholder="${escapeAttr(t('builder.dashboardNamePlaceholder'))}">
                     </div>
                     <div class="wm-error" id="sd-error" role="alert" style="display:none;"></div>
                 </div>
                 <div class="wm-footer">
-                    <button class="btn" id="sd-cancel" type="button">Cancel</button>
-                    <button class="btn btn-primary" id="sd-save" type="button">Save Dashboard</button>
+                    <button class="btn" id="sd-cancel" type="button">${t('common.cancel')}</button>
+                    <button class="btn btn-primary" id="sd-save" type="button">${t('builder.saveDashboard')}</button>
                 </div>
             </div>
         `);
@@ -375,8 +400,8 @@ export async function renderDashboardBuilder() {
         const saveBtn = content.querySelector('#sd-save');
         saveBtn.onclick = async () => {
             const name = (nameInput.value || '').trim();
-            if (!name) { showError('Please enter a dashboard name.'); return; }
-            if (!currentProjectId) { showError('Please choose a project first.'); return; }
+            if (!name) { showError(t('builder.errorNoName')); return; }
+            if (!currentProjectId) { showError(t('builder.errorNoProject')); return; }
             saveBtn.disabled = true;
             const res = await api('/api/dashboards', {
                 method: 'POST',
@@ -389,7 +414,7 @@ export async function renderDashboardBuilder() {
             });
             saveBtn.disabled = false;
             if (res.status !== 200 && res.status !== 201) {
-                showError(`Failed to save dashboard${res.error ? `: ${res.error}` : ''}`);
+                showError(t('builder.statusDashboardSaveFailed', { error: res.error ? `: ${res.error}` : '' }));
                 return;
             }
             if (res.data && res.data.id) currentDashboardId = res.data.id;
@@ -398,7 +423,7 @@ export async function renderDashboardBuilder() {
             closeModal();
             await refreshDashboards({ preserveDraft: true });
             updateToolbar();
-            setStatus('Dashboard saved', 'success');
+            setStatus(t('builder.statusDashboardSaved'), 'success');
         };
         nameInput.onkeydown = (e) => {
             if (e.key === 'Enter') saveBtn.click();
@@ -415,18 +440,18 @@ export async function renderDashboardBuilder() {
                         <h2>${escapeHtml(title)}</h2>
                         <p class="wm-subtitle">${escapeHtml(subtitle || '')}</p>
                     </div>
-                    <button class="wm-close" id="je-close" type="button" aria-label="Close">✕</button>
+                    <button class="wm-close" id="je-close" type="button" aria-label="${escapeAttr(t('common.close'))}">✕</button>
                 </div>
                 <div class="wm-body">
                     <div class="wm-field">
                         <label class="wm-label" for="je-textarea">JSON</label>
-                        <textarea class="search-input wm-json-textarea" id="je-textarea" spellcheck="false" placeholder="Paste widget or dashboard JSON here…">${escapeHtml(initial || '')}</textarea>
+                        <textarea class="search-input wm-json-textarea" id="je-textarea" spellcheck="false" placeholder="${escapeAttr(t('builder.jsonPlaceholder'))}">${escapeHtml(initial || '')}</textarea>
                     </div>
                     <div class="wm-error" id="je-error" role="alert" style="display:none;"></div>
                 </div>
                 <div class="wm-footer">
-                    <button class="btn" id="je-cancel" type="button">Close</button>
-                    <button class="btn btn-primary" id="je-apply" type="button">${escapeHtml(applyLabel || 'Apply')}</button>
+                    <button class="btn" id="je-cancel" type="button">${t('common.close')}</button>
+                    <button class="btn btn-primary" id="je-apply" type="button">${escapeHtml(applyLabel || t('common.apply'))}</button>
                 </div>
             </div>
         `, true);
@@ -446,7 +471,7 @@ export async function renderDashboardBuilder() {
             try {
                 parsed = JSON.parse(textarea.value);
             } catch (e) {
-                showError(`Invalid JSON: ${e.message}`);
+                showError(t('builder.errorInvalidJson', { error: e.message }));
                 return;
             }
             const message = onApply(parsed);
@@ -460,7 +485,7 @@ export async function renderDashboardBuilder() {
 
     const exportJson = () => {
         const payload = {
-            name: currentDashboardName || 'Dashboard',
+            name: currentDashboardName || t('builder.untitledDashboard'),
             widgets: serializeWidgets()
         };
         const initial = JSON.stringify(payload, null, 2);
@@ -468,17 +493,17 @@ export async function renderDashboardBuilder() {
             <div class="wm-shell">
                 <div class="modal-header">
                     <div>
-                        <h2>Export Dashboard JSON</h2>
-                        <p class="wm-subtitle">Copy this JSON to back up or share the dashboard.</p>
+                        <h2>${t('builder.exportTitle')}</h2>
+                        <p class="wm-subtitle">${t('builder.exportSubtitle')}</p>
                     </div>
-                    <button class="wm-close" id="ex-close" type="button" aria-label="Close">✕</button>
+                    <button class="wm-close" id="ex-close" type="button" aria-label="${escapeAttr(t('common.close'))}">✕</button>
                 </div>
                 <div class="wm-body">
                     <textarea class="search-input wm-json-textarea" id="ex-textarea" readonly spellcheck="false">${escapeHtml(initial)}</textarea>
                 </div>
                 <div class="wm-footer">
-                    <button class="btn" id="ex-close-btn" type="button">Close</button>
-                    <button class="btn btn-primary" id="ex-copy" type="button">Copy to clipboard</button>
+                    <button class="btn" id="ex-close-btn" type="button">${t('common.close')}</button>
+                    <button class="btn btn-primary" id="ex-copy" type="button">${t('builder.copyToClipboard')}</button>
                 </div>
             </div>
         `, true);
@@ -489,21 +514,21 @@ export async function renderDashboardBuilder() {
             const textarea = content.querySelector('#ex-textarea');
             try {
                 await navigator.clipboard.writeText(textarea.value);
-                setStatus('Dashboard JSON copied', 'success');
+                setStatus(t('builder.statusJsonCopied'), 'success');
             } catch (_) {
                 textarea.select();
-                try { document.execCommand('copy'); setStatus('Dashboard JSON copied', 'success'); }
-                catch (__) { setStatus('Select and copy the JSON manually', 'error'); }
+                try { document.execCommand('copy'); setStatus(t('builder.statusJsonCopied'), 'success'); }
+                catch (__) { setStatus(t('builder.statusCopyManually'), 'error'); }
             }
         };
     };
 
     const importJson = () => {
         openJsonEditor({
-            title: 'Import JSON',
-            subtitle: 'Paste a single widget, an array of widgets, or { name, widgets }.',
+            title: t('builder.importTitle'),
+            subtitle: t('builder.importSubtitle'),
             initial: '',
-            applyLabel: 'Import',
+            applyLabel: t('builder.importLabel'),
             onApply: (parsed) => {
                 let list = [];
                 let importedName = '';
@@ -520,10 +545,10 @@ export async function renderDashboardBuilder() {
                     try {
                         normalized.push(validateWidgetJSON(list[i], currentProjectId));
                     } catch (e) {
-                        return `Item ${i + 1}: ${e.message}`;
+                        return t('builder.errorItem', { index: i + 1, message: e.message });
                     }
                 }
-                if (normalized.length === 0) return 'No widgets found in JSON.';
+                if (normalized.length === 0) return t('builder.errorNoWidgets');
                 if (importedName || (parsed && typeof parsed === 'object' && Array.isArray(parsed.widgets))) {
                     widgets = normalized;
                     currentDashboardId = null;
@@ -533,7 +558,7 @@ export async function renderDashboardBuilder() {
                     widgets.push(...normalized);
                 }
                 renderAllWidgets();
-                setStatus(`Imported ${normalized.length} widget(s)`, 'success');
+                setStatus(t('builder.statusImported', { count: normalized.length }), 'success');
                 return '';
             }
         });
@@ -542,10 +567,10 @@ export async function renderDashboardBuilder() {
     const editJsonWidget = (index) => {
         if (index < 0 || index >= widgets.length) return;
         openJsonEditor({
-            title: 'Widget JSON',
-            subtitle: 'Edit the widget configuration directly. Changes are validated before applying.',
+            title: t('builder.widgetJsonTitle'),
+            subtitle: t('builder.widgetJsonSubtitle'),
             initial: JSON.stringify(widgets[index], null, 2),
-            applyLabel: 'Apply Widget',
+            applyLabel: t('builder.applyWidget'),
             onApply: (parsed) => {
                 let normalized;
                 try {
@@ -555,7 +580,7 @@ export async function renderDashboardBuilder() {
                 }
                 widgets[index] = normalized;
                 renderAllWidgets();
-                setStatus('Widget updated from JSON', 'success');
+                setStatus(t('builder.statusWidgetUpdated'), 'success');
                 return '';
             }
         });
@@ -616,14 +641,14 @@ export async function renderDashboardBuilder() {
         if (!currentProjectId) return;
         const res = await api(`/api/dashboards?project_id=${encodeURIComponent(currentProjectId)}`);
         if (res.status !== 200) {
-            setStatus(`Failed to load dashboards${res.error ? `: ${res.error}` : ''}`, 'error');
+            setStatus(t('builder.statusDashboardsLoadFailed', { error: res.error ? `: ${res.error}` : '' }), 'error');
             return;
         }
         dashboardsList = Array.isArray(res.data) ? res.data : [];
         if (selectDashboard) {
-            selectDashboard.innerHTML = '<option value="">New blank dashboard</option>' + dashboardsList.map(d => {
+            selectDashboard.innerHTML = `<option value="">${t('builder.newBlankDashboard')}</option>` + dashboardsList.map(d => {
                 const selected = d.id === currentDashboardId ? ' selected' : '';
-                return `<option value="${escapeAttr(d.id)}"${selected}>${escapeHtml(d.name || 'Untitled Dashboard')}</option>`;
+                return `<option value="${escapeAttr(d.id)}"${selected}>${escapeHtml(d.name || t('builder.untitledDashboard'))}</option>`;
             }).join('');
         }
 
@@ -659,10 +684,10 @@ export async function renderDashboardBuilder() {
         dashboardsList = [];
         if (selectProject) selectProject.value = projectId || '';
         if (!currentProjectId) {
-            grid.innerHTML = `<div class="builder-empty"><div class="builder-empty-head"><h2>No project selected</h2><p>Choose a project in the toolbar to start building dashboards.</p></div></div>`;
+            grid.innerHTML = `<div class="builder-empty"><div class="builder-empty-head"><h2>${t('builder.noProjectSelectedTitle')}</h2><p>${t('builder.noProjectSelectedText')}</p></div></div>`;
             return;
         }
-        grid.innerHTML = `<div class="builder-loading"><span class="spinner"></span><span>Loading dashboards…</span></div>`;
+        grid.innerHTML = `<div class="builder-loading"><span class="spinner"></span><span>${t('builder.loadingDashboards')}</span></div>`;
         await refreshDashboards();
         await renderAllWidgets();
     };
@@ -673,7 +698,7 @@ export async function renderDashboardBuilder() {
 
     const addWidget = () => {
         if (!currentProjectId) {
-            setStatus('Choose a project first', 'error');
+            setStatus(t('builder.statusChooseProject'), 'error');
             return;
         }
         openPresetPicker({
@@ -684,10 +709,30 @@ export async function renderDashboardBuilder() {
                 widgets.push(widget);
                 closeModal();
                 await renderAllWidgets();
-                setStatus('Widget added', 'success');
+                setStatus(t('builder.statusWidgetAdded'), 'success');
             },
             onEditPreset: async (presetId) => {
                 const widget = createWidgetFromPreset(presetId, currentProjectId);
+                if (!widget) return;
+                await configureWidgetModal({
+                    widgetData: widget,
+                    editingIndex: null,
+                    projectsList,
+                    defaultProjectId: currentProjectId,
+                    widgets,
+                    renderAllWidgets
+                });
+            },
+            onUseCatalogMetric: async (metric) => {
+                const widget = createWidgetFromCatalogMetric(metric, currentProjectId);
+                if (!widget) return;
+                widgets.push(widget);
+                closeModal();
+                await renderAllWidgets();
+                setStatus(t('builder.statusWidgetAdded'), 'success');
+            },
+            onEditCatalogMetric: async (metric) => {
+                const widget = createWidgetFromCatalogMetric(metric, currentProjectId);
                 if (!widget) return;
                 await configureWidgetModal({
                     widgetData: widget,
@@ -737,24 +782,33 @@ export async function renderDashboardBuilder() {
     rangeSelect.onchange = async () => {
         rangeKey = rangeSelect.value;
         await renderAllWidgets();
-        setStatus('Time range updated');
+        setStatus(t('builder.statusRangeUpdated'));
     };
 
     granularitySelect.onchange = async () => {
         granularity = granularitySelect.value;
         await renderAllWidgets();
-        setStatus('Granularity updated');
+        setStatus(t('builder.statusGranularityUpdated'));
     };
+
+    const langSelect = container.querySelector('#builder-lang');
+    if (langSelect) {
+        langSelect.onchange = async () => {
+            setLang(langSelect.value);
+            syncDocumentLang();
+            await renderDashboardBuilder();
+        };
+    }
 
     container.querySelector('#builder-refresh').onclick = async () => {
         await renderAllWidgets();
-        setStatus('Data refreshed');
+        setStatus(t('builder.statusDataRefreshed'));
     };
     container.querySelector('#builder-new-template').onclick = () => openTemplatePicker();
     container.querySelector('#builder-add-widget').onclick = () => addWidget();
     container.querySelector('#builder-save-dashboard').onclick = () => {
         if (!currentProjectId) {
-            setStatus('Choose a project first', 'error');
+            setStatus(t('builder.statusChooseProject'), 'error');
             return;
         }
         openSaveDialog();
@@ -764,11 +818,11 @@ export async function renderDashboardBuilder() {
 
     btnDelete.onclick = async () => {
         if (!currentDashboardId) return;
-        const ok = window.confirm(`Delete dashboard "${currentDashboardName || 'Untitled Dashboard'}"? This cannot be undone.`);
+        const ok = window.confirm(t('builder.confirmDeleteDashboard', { name: currentDashboardName || t('builder.untitledDashboard') }));
         if (!ok) return;
         const res = await api(`/api/dashboards/${encodeURIComponent(currentDashboardId)}`, { method: 'DELETE' });
         if (res.status !== 200 && res.status !== 204) {
-            setStatus(`Failed to delete dashboard${res.error ? `: ${res.error}` : ''}`, 'error');
+            setStatus(t('builder.statusDashboardDeleteFailed', { error: res.error ? `: ${res.error}` : '' }), 'error');
             return;
         }
         clearDraft(currentProjectId);
@@ -777,7 +831,7 @@ export async function renderDashboardBuilder() {
         widgets = [];
         await refreshDashboards({ newBlank: true });
         await renderAllWidgets();
-        setStatus('Dashboard deleted', 'success');
+        setStatus(t('builder.statusDashboardDeleted'), 'success');
     };
 
 
@@ -787,17 +841,17 @@ export async function renderDashboardBuilder() {
 
     const projectsRes = await api('/api/settings/projects');
     if (projectsRes.status !== 200) {
-        grid.innerHTML = `<div class="builder-empty"><div class="builder-empty-head"><h2>Unable to load projects</h2><p>${escapeHtml(projectsRes.error || 'Request failed')}</p></div></div>`;
+        grid.innerHTML = `<div class="builder-empty"><div class="builder-empty-head"><h2>${t('builder.projectsLoadFailedTitle')}</h2><p>${escapeHtml(projectsRes.error || t('builder.requestFailed'))}</p></div></div>`;
         return;
     }
     projectsList = Array.isArray(projectsRes.data) ? projectsRes.data : [];
     if (selectProject) {
         selectProject.innerHTML = projectsList.length > 0
             ? projectsList.map(p => `<option value="${escapeAttr(p.id)}">${escapeHtml(p.name || p.id)}</option>`).join('')
-            : '<option value="">No projects available</option>';
+            : `<option value="">${t('builder.noProjectsAvailable')}</option>`;
     }
     if (projectsList.length === 0) {
-        grid.innerHTML = `<div class="builder-empty"><div class="builder-empty-head"><h2>No projects yet</h2><p>Create a project first, then come back to build dashboards.</p></div></div>`;
+        grid.innerHTML = `<div class="builder-empty"><div class="builder-empty-head"><h2>${t('builder.noProjectsTitle')}</h2><p>${t('builder.noProjectsText')}</p></div></div>`;
         return;
     }
     const preferred = store.currentProjectId && projectsList.some(p => p.id === store.currentProjectId)

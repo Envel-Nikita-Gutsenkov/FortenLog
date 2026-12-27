@@ -23,6 +23,9 @@ import {
     allowedChartsForQuery,
     previewClass
 } from '../../ui/js/views/dashboard/presets.js';
+import { setLang } from '../../ui/js/views/dashboard/i18n.js';
+
+setLang('en');
 
 // --- Presets catalogue ------------------------------------------------------
 assert.ok(Array.isArray(WIDGET_PRESETS) && WIDGET_PRESETS.length >= 15, 'expected a rich preset catalogue');
@@ -109,7 +112,7 @@ assert.equal(normalizeWidget({ engine: 'legacy', title: 'Bad table', table: 'nop
 
 // --- Metric request payload -------------------------------------------------
 const kpi = createWidgetFromPreset('kpi_active_users', 'proj-9');
-const payload = buildMetricRequest(kpi, { from: '2026-01-01', to: '2026-01-07', granularity: 'day' });
+const payload = buildMetricRequest(kpi, { from: '2026-01-01', to: '2026-01-07', granularity: 'day', lang: 'en' });
 assert.equal(payload.project_id, 'proj-9');
 assert.equal(payload.metric, 'main');
 assert.equal(payload.lang, 'en');
@@ -177,7 +180,7 @@ assert.throws(() => validateWidgetJSON({ title: 'Missing table', metric: 'count'
 assert.throws(() => validateWidgetJSON({ title: 'Missing metric', table: 'events' }, 'p'), /metric is required/);
 
 // --- Draft validation -------------------------------------------------------
-assert.equal(validateWidgetDraft({ title: '', projectId: 'p' }), 'Please enter a widget title.');
+assert.equal(validateWidgetDraft({ title: '', projectId: 'p' }), 'Widget title is required');
 assert.equal(validateWidgetDraft({ title: 'T', projectId: '' }), 'Please choose a target project.');
 assert.match(
     validateWidgetDraft({ title: 'T', projectId: 'p', engine: WIDGET_ENGINE, metric: { query: { type: 'funnel', steps: [{ label: 'A' }] } } }),

@@ -22,7 +22,7 @@ pub async fn get_dashboard_stats(
     }
 
     let cache_key = format!("dashboard:{}", project_id);
-    
+
     if project_id != "all" {
         let cache = state.db_manager.get_project_cache(&project_id);
         if let Some(cached) = cache.get(&cache_key).await {
@@ -36,7 +36,7 @@ pub async fn get_dashboard_stats(
 
     let db = Arc::clone(&state.db_manager);
     let project_filter = params.project_id.clone();
-    
+
     let result = task::spawn_blocking(move || {
         let mut projects = Vec::new();
         if let Ok(conn) = db.get_system_conn() {
@@ -52,9 +52,10 @@ pub async fn get_dashboard_stats(
         }
 
         let mut all_issues = Vec::new();
-        let mut os_dist = std::collections::HashMap::new();
-        let mut browser_dist = std::collections::HashMap::new();
-        let mut region_dist = std::collections::HashMap::new();
+        let mut os_dist: std::collections::HashMap<String, i32> = std::collections::HashMap::new();
+        let mut browser_dist: std::collections::HashMap<String, i32> = std::collections::HashMap::new();
+        let mut region_dist: std::collections::HashMap<String, i32> = std::collections::HashMap::new();
+        let mut custom_events: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
         let mut release_dist = std::collections::HashMap::new();
 
         let filtered_projects: Vec<Value> = match project_filter.as_deref() {
@@ -102,13 +103,25 @@ pub async fn get_dashboard_stats(
                     agg!(os_dist,      "SELECT os, COUNT(DISTINCT COALESCE(hwid, ip_address)) FROM events WHERE os IS NOT NULL GROUP BY os");
                     agg!(browser_dist, "SELECT browser, COUNT(DISTINCT COALESCE(hwid, ip_address)) FROM events WHERE browser IS NOT NULL GROUP BY browser");
                     agg!(region_dist,  "SELECT region, COUNT(DISTINCT COALESCE(hwid, ip_address)) FROM events WHERE region IS NOT NULL GROUP BY region");
-                    
+
+                    if let Ok(mut s) = conn.prepare(
+                        "SELECT event_name, SUM(count) FROM analytics_rollups WHERE event_name IS NOT NULL GROUP BY event_name"
+                    ) {
+                        if let Ok(rows) = s.query_map([], |row| {
+                            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                        }) {
+                            for row in rows.filter_map(|r| r.ok()) {
+                                *custom_events.entry(row.0).or_insert(0) += row.1;
+                            }
+                        }
+                    }
+
                     if let Ok(mut s) = conn.prepare("SELECT release_version, COUNT(*), SUM(is_error), COUNT(DISTINCT hwid) FROM sessions WHERE release_version IS NOT NULL GROUP BY release_version") {
                         if let Ok(rows) = s.query_map([], |row| {
                             Ok((
-                                row.get::<_, String>(0)?, 
-                                row.get::<_, i32>(1)?, 
-                                row.get::<_, i32>(2)?, 
+                                row.get::<_, String>(0)?,
+                                row.get::<_, i32>(1)?,
+                                row.get::<_, i32>(2)?,
                                 row.get::<_, i32>(3)?
                             ))
                         }) {
@@ -126,11 +139,42 @@ pub async fn get_dashboard_stats(
             }
         }
 
+        // Re-normalize historical values on read as a safety net for databases
+        // written before canonical OS/browser normalization existed.
+        let merge_normalized = |raw: std::collections::HashMap<String, i32>,
+                                normalize: fn(Option<String>) -> Option<String>|
+         -> std::collections::HashMap<String, i32> {
+            let mut out: std::collections::HashMap<String, i32> = std::collections::HashMap::new();
+            for (key, count) in raw {
+                if let Some(normalized) = normalize(Some(key)) {
+                    *out.entry(normalized).or_insert(0) += count;
+                }
+            }
+            out
+        };
+
         let format_dist = |map: std::collections::HashMap<String, i32>| -> Vec<Value> {
             let mut v: Vec<_> = map.into_iter().map(|(k, v)| json!({ "name": k, "count": v })).collect();
             v.sort_by(|a, b| b["count"].as_i64().cmp(&a["count"].as_i64()));
             v
         };
+
+        let os_dist = format_dist(merge_normalized(
+            os_dist,
+            crate::handlers::ingest::normalize_os,
+        ));
+        let browser_dist = format_dist(merge_normalized(
+            browser_dist,
+            crate::handlers::ingest::normalize_browser,
+        ));
+        let region_dist = format_dist(region_dist);
+
+        let mut custom_events: Vec<Value> = custom_events
+            .into_iter()
+            .map(|(k, v)| json!({ "name": k, "count": v }))
+            .collect();
+        custom_events.sort_by(|a, b| b["count"].as_i64().cmp(&a["count"].as_i64()));
+        custom_events.truncate(12);
 
         let mut releases_list = Vec::new();
         for (key, v) in release_dist {
@@ -140,7 +184,7 @@ pub async fn get_dashboard_stats(
                 let ver = parts[1];
                 let total = v["total"].as_f64().unwrap_or(1.0).max(1.0);
                 let errors = v["errors"].as_f64().unwrap_or(0.0);
-                
+
                 let pname = projects.iter()
                     .find(|proj| proj["id"].as_str() == Some(pid))
                     .and_then(|proj| proj["name"].as_str())
@@ -164,10 +208,11 @@ pub async fn get_dashboard_stats(
             "issues": all_issues,
             "total_events": all_issues.iter().map(|i| i["count"].as_i64().unwrap_or(0)).sum::<i64>(),
             "projects_count": projects.len(),
-            "os_distribution": format_dist(os_dist),
-            "browser_distribution": format_dist(browser_dist),
-            "region_distribution": format_dist(region_dist),
+            "os_distribution": os_dist,
+            "browser_distribution": browser_dist,
+            "region_distribution": region_dist,
             "releases": releases_list,
+            "custom_events": custom_events,
         }))
     }).await.unwrap_or(None);
 

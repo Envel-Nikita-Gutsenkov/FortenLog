@@ -437,6 +437,28 @@ pub fn localized_metric(
 }
 
 /// Resolves a metric's effective kind/chart, inferring defaults from the query.
+/// Default output kind implied by a metric's query type when `kind` is empty.
+pub fn query_kind(query: &QueryConfig) -> &'static str {
+    match query {
+        QueryConfig::UniqueUsers(_)
+        | QueryConfig::CurrentVersionShare(_)
+        | QueryConfig::PercentOfSum(_)
+        | QueryConfig::ErrorFreeUsers(_) => "kpi",
+        QueryConfig::UniqueUsersSeries(_)
+        | QueryConfig::NewReturning(_)
+        | QueryConfig::CountSeries(_)
+        | QueryConfig::RatioSeries(_)
+        | QueryConfig::VersionTimeline(_)
+        | QueryConfig::CumulativeDelta(_)
+        | QueryConfig::SumSeries(_) => "timeseries",
+        QueryConfig::Funnel(_) => "funnel",
+        QueryConfig::Retention(_) | QueryConfig::Distribution(_) => "table",
+        QueryConfig::LatestDistribution(_) | QueryConfig::SumRows(_) => "distribution",
+        QueryConfig::PairedOutcomes(_) => "outcomes",
+        QueryConfig::Stats(_) => "stats",
+    }
+}
+
 pub fn effective_kind(metric: &MetricConfig, query_kind: &'static str) -> &'static str {
     if !metric.kind.is_empty() {
         return match metric.kind.as_str() {

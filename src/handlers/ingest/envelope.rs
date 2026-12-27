@@ -6,8 +6,8 @@ use axum::{
 use serde_json::Value;
 use std::sync::Arc;
 use crate::handlers::ingest::{
-    AppState, strip_pii, calculate_hash, resolve_region, normalize_os, enqueue_event,
-    too_many_requests,
+    AppState, strip_pii, calculate_hash, resolve_region, normalize_os, normalize_browser,
+    enqueue_event, too_many_requests,
 };
 use crate::models::TelemetryEvent;
 use crate::middleware::auth::mask_ip;
@@ -136,6 +136,7 @@ pub async fn sentry_envelope(
 
     let mut os = None;
     let mut browser = None;
+    let mut geo_country = None;
     let mut release = None;
     let mut environment = None;
     let mut hwid = None;
@@ -185,7 +186,11 @@ pub async fn sentry_envelope(
 
                 if let Some(contexts) = json.get("contexts") {
                     os = normalize_os(contexts.get("os").and_then(|o| o.get("name")).and_then(|v| v.as_str()).map(|s| s.to_string()));
-                    browser = contexts.get("browser").and_then(|b| b.get("name")).and_then(|v| v.as_str()).map(|s| s.to_string());
+                    browser = normalize_browser(contexts.get("browser").and_then(|b| b.get("name")).and_then(|v| v.as_str()).map(|s| s.to_string()));
+                    geo_country = contexts.get("geo")
+                        .and_then(|g| g.get("country_code"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
                     if let Some(device) = contexts.get("device") {
                         hwid = device.get("id").and_then(|v| v.as_str()).map(|s| s.to_string());
                     }
@@ -264,7 +269,7 @@ pub async fn sentry_envelope(
         ip_address: Some(mask_ip(&ip)),
         os,
         browser,
-        region: resolve_region(&Some(ip)),
+        region: resolve_region(Some(&headers), geo_country.as_deref()),
         tags: None,
         release_version: release,
         environment,

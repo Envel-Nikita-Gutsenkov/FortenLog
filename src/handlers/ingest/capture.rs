@@ -6,7 +6,7 @@ use axum::{
 };
 use serde_json::Value;
 use std::sync::Arc;
-use crate::handlers::ingest::{AppState, normalize_os, enqueue_event, too_many_requests};
+use crate::handlers::ingest::{AppState, normalize_os, normalize_browser, resolve_region, enqueue_event, too_many_requests};
 use crate::middleware::auth::mask_ip;
 use crate::models::TelemetryEvent;
 use uuid::Uuid;
@@ -111,9 +111,14 @@ pub async fn posthog_capture(
             .map(|s| s.to_string())
             .unwrap_or_else(|| "anon".to_string());
 
-        // Extract OS, Browser, Release, Environment from properties
+        // Extract OS, Browser, region, Release, Environment from properties
         let os = normalize_os(properties.and_then(|p| p.get("$os")).and_then(|v| v.as_str()).map(|s| s.to_string()));
-        let browser = properties.and_then(|p| p.get("$browser")).and_then(|v| v.as_str()).map(|s| s.to_string());
+        let browser = normalize_browser(properties.and_then(|p| p.get("$browser")).and_then(|v| v.as_str()).map(|s| s.to_string()));
+        let country = properties.and_then(|p| {
+            p.get("$geoip_country_code")
+                .or_else(|| p.get("country_code"))
+                .or_else(|| p.get("$country"))
+        }).and_then(|v| v.as_str()).map(|s| s.to_string());
         let release = properties.and_then(|p| p.get("$release")).and_then(|v| v.as_str()).map(|s| s.to_string());
         let environment = properties.and_then(|p| p.get("$environment")).and_then(|v| v.as_str()).map(|s| s.to_string());
 
@@ -172,11 +177,11 @@ pub async fn posthog_capture(
             payload_hash,
             fingerprint,
             // Store only the privacy-preserving masked IP; the full IP is used
-            // transiently above for rate limiting and coarse region derivation.
+            // transiently above for rate limiting.
             ip_address: Some(mask_ip(&ip)),
             os,
             browser,
-            region: crate::handlers::ingest::resolve_region(&Some(ip.clone())),
+            region: resolve_region(Some(&headers), country.as_deref()),
             tags: None,
             release_version: release,
             environment,
