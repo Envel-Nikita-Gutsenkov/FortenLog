@@ -881,6 +881,8 @@ async function renderBuilderView(container, preferredProjectId = '') {
             return;
         }
         dashboardsList = Array.isArray(res.data) ? res.data : [];
+        // Prefer dashboards bound to the selected project over global (project_id = null) ones.
+        dashboardsList.sort((a, b) => Number(b.project_id === currentProjectId) - Number(a.project_id === currentProjectId));
         if (selectDashboard) {
             selectDashboard.innerHTML = `<option value="">${t('builder.newBlankDashboard')}</option>` + dashboardsList.map(d => {
                 const selected = d.id === currentDashboardId ? ' selected' : '';
