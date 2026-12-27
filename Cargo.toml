@@ -40,12 +40,12 @@ csv = "1.3"
 futures-util = "0.3"
 
 [profile.dev]
-incremental = false    # Prevents huge incremental compilation cache
-debug = 1              # Line tables only (drastically reduces PDB/binary size, but keeps line numbers in stack traces)
+incremental = false    # Avoid large incremental compilation caches
+debug = 0              # No DWARF debug info: much smaller target/ and faster dev/test builds
 
 [profile.release]
 opt-level = "z"        # Optimize for size
-lto = true             # Enable Link Time Optimization (drastically reduces size)
-codegen-units = 1      # Maximize optimization over parallel compilation
+lto = "thin"           # Faster than fat LTO while still removing dead code
+codegen-units = 16     # Parallel codegen: faster release builds than codegen-units = 1
 strip = true           # Strip debug symbols automatically
 panic = "abort"        # Abort on panic to remove unwinding overhead (saves size)
