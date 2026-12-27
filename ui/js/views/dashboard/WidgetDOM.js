@@ -1,8 +1,26 @@
 import { api } from '../../api.js';
 import { escapeHtml, escapeAttr } from '../../utils.js';
+import {
+    normalizeWidget,
+    buildMetricRequest,
+    paletteFor,
+    getPreset,
+    WIDGET_ENGINE
+} from './presets.js';
+import {
+    formatUnit,
+    formatPercent,
+    formatNumber,
+    formatBucketLabel,
+    formatBucketFull
+} from './formatters.js';
+
+if (!window.activeDashboardCharts) {
+    window.activeDashboardCharts = {};
+}
 
 /**
- * Safe arithmetic evaluator for widget formulas.
+ * Safe arithmetic evaluator for legacy widget formulas.
  * Supports numbers, the variable A (the aggregated count), parentheses,
  * unary +/-, and the operators + - * / % ^. No eval/new Function.
  */
@@ -93,232 +111,731 @@ export function evaluateFormula(formula, valueA) {
     return result;
 }
 
-export async function buildWidgetDOM({ w, idx, grid, callbacks }) {
-    const { editWidget, editJsonWidget, deleteWidget, swapWidgets, saveState, renderAllWidgets } = callbacks;
-    const widgetId = 'widget-' + Math.random().toString(36).substr(2, 9);
-    const card = document.createElement('div');
-    card.className = 'card widget-card';
-    card.draggable = true;
-    card.dataset.index = idx;
-    
-    // CSS Grid dynamic columns & dynamic height configuration
-    card.style.gridColumn = `span ${w.widthSpan || 2}`;
-    const cardHeight = w.heightSpan === 'small' ? '280px' : w.heightSpan === 'large' ? '500px' : '390px';
-    card.style.height = cardHeight;
-    card.style.display = 'flex';
-    card.style.flexDirection = 'column';
-    card.style.overflow = 'hidden';
-    card.style.position = 'relative';
+// ---------------------------------------------------------------------------
+// Rendering helpers
+// ---------------------------------------------------------------------------
 
-    const formulaTooltip = w.formula ? `Formula: ${w.formula}` : 'No custom formula';
+function hexToRgba(hex, alpha) {
+    const clean = String(hex || '').replace('#', '');
+    if (!/^[0-9a-fA-F]{3,8}$/.test(clean)) return `rgba(93, 81, 232, ${alpha})`;
+    let r, g, b;
+    if (clean.length === 3) {
+        r = parseInt(clean[0] + clean[0], 16);
+        g = parseInt(clean[1] + clean[1], 16);
+        b = parseInt(clean[2] + clean[2], 16);
+    } else {
+        r = parseInt(clean.slice(0, 2), 16);
+        g = parseInt(clean.slice(2, 4), 16);
+        b = parseInt(clean.slice(4, 6), 16);
+    }
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function destroyChart(key) {
+    const chart = window.activeDashboardCharts[key];
+    if (chart && typeof chart.destroy === 'function') {
+        try { chart.destroy(); } catch (_) {}
+    }
+    delete window.activeDashboardCharts[key];
+}
+
+function showError(body, message) {
+    body.innerHTML = `<div class="widget-state widget-error">
+        <div class="widget-state-badge">!</div>
+        <div class="widget-state-title">Unable to load data</div>
+        <div class="widget-state-text">${escapeHtml(message || 'Request failed')}</div>
+    </div>`;
+}
+
+function showEmpty(body, message = 'No data for the selected range') {
+    body.innerHTML = `<div class="widget-state widget-empty">
+        <div class="widget-state-title">${escapeHtml(message)}</div>
+    </div>`;
+}
+
+function createChart(canvas, config, key) {
+    if (typeof Chart === 'undefined') return null;
+    destroyChart(key);
+    const chart = new Chart(canvas, config);
+    window.activeDashboardCharts[key] = chart;
+    return chart;
+}
+
+function commonChartOptions(widget, unit, granularity, options = {}) {
+    const showLegend = Boolean(widget.showLegend) && options.legend !== false;
+    const cartesian = options.cartesian !== false;
+    const txtColor = '#8e8ea1';
+    const gridColor = widget.showGridlines ? 'rgba(142, 142, 161, 0.16)' : 'rgba(0, 0, 0, 0)';
+
+    const scales = cartesian ? {
+        x: {
+            grid: { display: false },
+            ticks: { color: txtColor, font: { family: 'monospace', size: 10 }, maxRotation: 0, autoSkip: true },
+            title: widget.xAxisLabel
+                ? { display: true, text: widget.xAxisLabel, color: txtColor, font: { size: 10 } }
+                : { display: false }
+        },
+        y: {
+            beginAtZero: true,
+            grid: { color: gridColor },
+            ticks: {
+                color: txtColor,
+                font: { family: 'monospace', size: 10 },
+                callback: (value) => formatUnit(value, unit, { lang: 'en', compact: true })
+            },
+            title: widget.yAxisLabel
+                ? { display: true, text: widget.yAxisLabel, color: txtColor, font: { size: 10 } }
+                : { display: false }
+        }
+    } : {};
+
+    return {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: options.cartesian === false ? 'nearest' : 'index', intersect: false },
+        plugins: {
+            legend: {
+                display: showLegend,
+                position: 'bottom',
+                labels: { color: txtColor, boxWidth: 12, font: { family: 'monospace', size: 10 } }
+            },
+            tooltip: {
+                callbacks: {
+                    title: options.tooltipTitle || ((items) => {
+                        const raw = items[0] && items[0].label;
+                        return options.fullLabel ? options.fullLabel(raw) : raw;
+                    }),
+                    label: (ctx) => {
+                        const label = ctx.dataset.label ? `${ctx.dataset.label}: ` : '';
+                        const value = ctx.parsed && (ctx.parsed.y !== undefined ? ctx.parsed.y : ctx.parsed);
+                        return `${label}${formatUnit(value, unit, { lang: 'en' })}`;
+                    }
+                }
+            }
+        },
+        scales
+    };
+}
+
+function appendNote(body, note) {
+    const text = String(note || '').trim();
+    if (!text) return;
+    const noteEl = document.createElement('div');
+    noteEl.className = 'widget-note';
+    noteEl.textContent = text;
+    body.appendChild(noteEl);
+}
+
+function renderKpi(widget, body, response) {
+    const unit = response.unit || widget.metric.unit || 'count';
+    const meta = response.meta || {};
+    let value = response.value;
+
+    if (value === undefined || value === null) {
+        if (Array.isArray(response.series) && response.series.length > 0) {
+            let sum = 0;
+            let count = 0;
+            response.series.forEach(series => {
+                (series.points || []).forEach(pt => {
+                    const n = Number(pt.value);
+                    if (Number.isFinite(n)) { sum += n; count++; }
+                });
+            });
+            value = count > 0 ? sum : null;
+        }
+    }
+
+    if (value === null || value === undefined || meta.no_data) {
+        showEmpty(body, 'No data for the selected range');
+        return;
+    }
+
+    const formatted = formatUnit(value, unit, { lang: 'en' });
+    const extraBits = [];
+    if (meta.users_on_current !== undefined && meta.users_on_current !== null) {
+        extraBits.push(`${formatNumber(meta.users_on_current)} ${unit === 'users' ? 'users' : ''}`.trim());
+    }
+    if (meta.total_users !== undefined && meta.total_users !== null) {
+        extraBits.push(`${formatNumber(meta.total_users)} total`);
+    }
+
+    body.innerHTML = `<div class="widget-kpi">
+        <div class="widget-kpi-value" title="${escapeAttr(formatted)}">${escapeHtml(formatted)}</div>
+        <div class="widget-kpi-meta">${escapeHtml(extraBits.join(' · '))}</div>
+    </div>`;
+    appendNote(body, meta.note || widget.metric.note);
+}
+
+function renderTimeseries(widget, body, response, granularity) {
+    const unit = response.unit || widget.metric.unit || 'count';
+    const meta = response.meta || {};
+    const seriesList = Array.isArray(response.series) ? response.series : [];
+
+    if (seriesList.length === 0 || seriesList.every(s => !Array.isArray(s.points) || s.points.length === 0)) {
+        showEmpty(body, meta.no_data ? 'No data for the selected range' : 'No data for the selected range');
+        return;
+    }
+
+    const palette = paletteFor(widget.colorPalette);
+    const labels = [];
+    const seen = new Set();
+    seriesList.forEach(series => {
+        (series.points || []).forEach(pt => {
+            const bucket = String(pt.bucket);
+            if (!seen.has(bucket)) { seen.add(bucket); labels.push(bucket); }
+        });
+    });
+
+    const chartType = response.chart === 'bar' ? 'bar' : 'line';
+    const datasets = seriesList.map((series, index) => {
+        const color = palette.colors[index % palette.colors.length];
+        const byBucket = new Map();
+        (series.points || []).forEach(pt => byBucket.set(String(pt.bucket), pt.value));
+        return {
+            label: series.name || widget.title,
+            data: labels.map(b => {
+                const v = byBucket.get(b);
+                return (v === null || v === undefined) ? null : Number(v);
+            }),
+            borderColor: color,
+            backgroundColor: chartType === 'bar' ? hexToRgba(color, 0.72) : hexToRgba(color, 0.14),
+            borderWidth: 2,
+            tension: 0.32,
+            fill: chartType === 'line' && seriesList.length === 1,
+            pointRadius: 2,
+            pointHoverRadius: 4,
+            spanGaps: true
+        };
+    });
+
+    const canvas = document.createElement('canvas');
+    const chartWrap = document.createElement('div');
+    chartWrap.className = 'widget-chart-wrap';
+    chartWrap.appendChild(canvas);
+    body.appendChild(chartWrap);
+
+    const shortLabels = labels.map(b => formatBucketLabel(b, granularity || response.granularity, 'en'));
+    const options = commonChartOptions(widget, unit, granularity, {
+        tooltipTitle: (items) => {
+            const item = items && items[0];
+            if (!item) return '';
+            return formatBucketFull(labels[item.dataIndex] || '', granularity || response.granularity, 'en');
+        }
+    });
+    createChart(canvas, {
+        type: chartType,
+        data: { labels: shortLabels, datasets },
+        options
+    }, `chart-${widget._domId || Math.random().toString(36).slice(2)}`);
+    appendNote(body, meta.note || widget.metric.note);
+}
+
+function renderDistributionChart(widget, body, response) {
+    const unit = response.unit || widget.metric.unit || 'count';
+    const meta = response.meta || {};
+    const rows = Array.isArray(response.rows) ? response.rows : [];
+    if (rows.length === 0) {
+        showEmpty(body, 'No data for the selected range');
+        return;
+    }
+
+    const useUsers = response.unit === 'users' || (widget.metric.query && widget.metric.query.unique_users);
+    const labels = rows.map(r => String(r.name === undefined || r.name === null || r.name === '' ? 'Unknown' : r.name));
+    const values = rows.map(r => {
+        if (useUsers && r.unique_users !== undefined && r.unique_users !== null) return Number(r.unique_users);
+        return Number(r.count) || 0;
+    });
+    const palette = paletteFor(widget.colorPalette);
+    const bg = values.map((_, i) => hexToRgba(palette.colors[i % palette.colors.length], 0.82));
+    const borders = values.map((_, i) => palette.colors[i % palette.colors.length]);
+
+    const chart = response.chart || widget.metric.chart || 'bar';
+    let type = 'bar';
+    let indexAxis;
+    if (chart === 'pie' || chart === 'doughnut') type = chart;
+    else if (chart === 'horizontal_bar') { type = 'bar'; indexAxis = 'y'; }
+
+    const canvas = document.createElement('canvas');
+    const chartWrap = document.createElement('div');
+    chartWrap.className = 'widget-chart-wrap';
+    chartWrap.appendChild(canvas);
+    body.appendChild(chartWrap);
+
+    const isCircular = type === 'pie' || type === 'doughnut';
+    const options = commonChartOptions(widget, unit, 'day', {
+        cartesian: !isCircular,
+        legend: isCircular
+    });
+    if (indexAxis === 'y') {
+        options.indexAxis = 'y';
+        options.scales = {
+            x: {
+                beginAtZero: true,
+                grid: { color: widget.showGridlines ? 'rgba(142,142,161,0.16)' : 'rgba(0,0,0,0)' },
+                ticks: { color: '#8e8ea1', font: { family: 'monospace', size: 10 } },
+                title: widget.xAxisLabel ? { display: true, text: widget.xAxisLabel, color: '#8e8ea1', font: { size: 10 } } : { display: false }
+            },
+            y: {
+                grid: { display: false },
+                ticks: { color: '#8e8ea1', font: { family: 'monospace', size: 10 } },
+                title: widget.yAxisLabel ? { display: true, text: widget.yAxisLabel, color: '#8e8ea1', font: { size: 10 } } : { display: false }
+            }
+        };
+        options.plugins.tooltip.callbacks.label = (ctx) => {
+            const row = rows[ctx.dataIndex] || {};
+            const rawValue = values[ctx.dataIndex];
+            const pct = row.percent !== undefined && row.percent !== null ? ` (${formatPercent(row.percent)})` : '';
+            return `${formatUnit(rawValue, useUsers ? 'users' : unit, { lang: 'en' })}${pct}`;
+        };
+    } else if (isCircular) {
+        options.plugins.tooltip.callbacks.label = (ctx) => {
+            const row = rows[ctx.dataIndex] || {};
+            const rawValue = values[ctx.dataIndex];
+            const pct = row.percent !== undefined && row.percent !== null ? ` (${formatPercent(row.percent)})` : '';
+            return `${ctx.label}: ${formatUnit(rawValue, useUsers ? 'users' : unit, { lang: 'en' })}${pct}`;
+        };
+    }
+
+    createChart(canvas, {
+        type,
+        data: {
+            labels,
+            datasets: [{
+                label: widget.title,
+                data: values,
+                backgroundColor: isCircular ? bg : bg,
+                borderColor: borders,
+                borderWidth: isCircular ? 2 : 0,
+                borderRadius: type === 'bar' ? 6 : 0
+            }]
+        },
+        options
+    }, `chart-${widget._domId || Math.random().toString(36).slice(2)}`);
+    appendNote(body, meta.note || widget.metric.note);
+}
+
+function renderTable(widget, body, response, rows, columns, emptyMessage = 'No data') {
+    if (!Array.isArray(rows) || rows.length === 0) {
+        showEmpty(body, emptyMessage);
+        return;
+    }
+    const wrap = document.createElement('div');
+    wrap.className = 'widget-table-wrap';
+    const table = document.createElement('table');
+    table.className = 'data-table widget-table';
+
+    const thead = document.createElement('thead');
+    const headRow = document.createElement('tr');
+    columns.forEach(col => {
+        const th = document.createElement('th');
+        th.textContent = col.label;
+        if (col.align) th.style.textAlign = col.align;
+        headRow.appendChild(th);
+    });
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+
+    const tbody = document.createElement('tbody');
+    rows.forEach((row, idx) => {
+        const tr = document.createElement('tr');
+        columns.forEach(col => {
+            const td = document.createElement('td');
+            const text = col.render ? col.render(row, idx) : (row[col.key] === undefined || row[col.key] === null ? '—' : String(row[col.key]));
+            td.textContent = text;
+            if (col.align) td.style.textAlign = col.align;
+            if (col.mono) td.classList.add('mono');
+            tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    body.appendChild(wrap);
+
+    const meta = response.meta || {};
+    appendNote(body, meta.note || widget.metric.note);
+}
+
+function renderDistributionTable(widget, body, response) {
+    const rows = Array.isArray(response.rows) ? response.rows : [];
+    const useUsers = response.unit === 'users' || (widget.metric.query && widget.metric.query.unique_users);
+    const unit = useUsers ? 'users' : (response.unit || widget.metric.unit || 'count');
+    renderTable(widget, body, response, rows, [
+        { label: 'Name', key: 'name', render: (r) => r.name === '' || r.name === null || r.name === undefined ? 'Unknown' : String(r.name) },
+        {
+            label: 'Value',
+            align: 'right',
+            mono: true,
+            render: (r) => {
+                const value = useUsers && r.unique_users !== undefined && r.unique_users !== null ? r.unique_users : r.count;
+                return formatUnit(value, unit, { lang: 'en' });
+            }
+        },
+        {
+            label: 'Share',
+            align: 'right',
+            mono: true,
+            render: (r) => formatPercent(r.percent)
+        }
+    ], 'No breakdown values for the selected range');
+}
+
+function renderRetentionTable(widget, body, response) {
+    const rows = Array.isArray(response.rows) ? response.rows : [];
+    renderTable(widget, body, response, rows, [
+        { label: 'Period', render: (r) => String(r.label || r.name || '') },
+        { label: 'Returned', align: 'right', mono: true, render: (r) => formatNumber(r.count) },
+        { label: 'Cohort', align: 'right', mono: true, render: (r) => formatNumber(r.total) },
+        { label: 'Rate', align: 'right', mono: true, render: (r) => formatPercent(r.percent) }
+    ], 'No retention cohorts in the selected range');
+}
+
+function renderStatsTable(widget, body, response) {
+    const rows = Array.isArray(response.rows) ? response.rows : [];
+    const unit = response.unit || widget.metric.unit || 'count';
+    renderTable(widget, body, response, rows, [
+        { label: 'Metric', render: (r) => String(r.name || '') },
+        { label: 'Value', align: 'right', mono: true, render: (r) => formatUnit(r.value, unit, { lang: 'en' }) }
+    ], 'No numeric values found for the selected property');
+}
+
+function renderFunnel(widget, body, response) {
+    const steps = Array.isArray(response.funnel) ? response.funnel : [];
+    const meta = response.meta || {};
+    if (steps.length === 0) {
+        showEmpty(body, 'No funnel steps matched events in this range');
+        return;
+    }
+    const palette = paletteFor(widget.colorPalette);
+    const firstCount = Number(steps[0].count) || 0;
+    const wrap = document.createElement('div');
+    wrap.className = 'widget-funnel';
+
+    steps.forEach((step, index) => {
+        const count = Number(step.count) || 0;
+        const percent = step.percent !== undefined && step.percent !== null
+            ? Number(step.percent)
+            : (firstCount > 0 ? (count / firstCount) * 100 : 0);
+        const safePercent = Math.max(0, Math.min(100, Number.isFinite(percent) ? percent : 0));
+        const color = palette.colors[index % palette.colors.length];
+
+        const row = document.createElement('div');
+        row.className = 'funnel-row';
+        row.innerHTML = `
+            <div class="funnel-row-head">
+                <span class="funnel-step-name">${escapeHtml(step.step || step.label || `Step ${index + 1}`)}</span>
+                <span class="funnel-step-value">${escapeHtml(formatNumber(count))} · ${escapeHtml(formatPercent(percent))}</span>
+            </div>
+            <div class="funnel-bar-track">
+                <div class="funnel-bar-fill" style="width:${safePercent}%;background:${escapeAttr(color)};"></div>
+            </div>
+        `;
+        wrap.appendChild(row);
+    });
+    body.appendChild(wrap);
+    appendNote(body, meta.note || widget.metric.note);
+}
+
+function renderMetricResponse(widget, body, response, range) {
+    body.innerHTML = '';
+    if (!response || typeof response !== 'object') {
+        showEmpty(body);
+        return;
+    }
+    const kind = response.kind || widget.metric.kind || '';
+    const chart = response.chart || widget.metric.chart || '';
+    const granularity = (range && range.granularity) || response.granularity || 'day';
+    const rows = Array.isArray(response.rows) ? response.rows : null;
+    const series = Array.isArray(response.series) ? response.series : null;
+    const funnel = Array.isArray(response.funnel) ? response.funnel : null;
+
+    // KPI cards win over everything else, using the value or the series sum.
+    if (chart === 'kpi' || kind === 'kpi') {
+        renderKpi(widget, body, response);
+        return;
+    }
+    if (kind === 'funnel' || funnel) {
+        renderFunnel(widget, body, response);
+        return;
+    }
+    if (kind === 'stats') {
+        renderStatsTable(widget, body, response);
+        return;
+    }
+    if (kind === 'retention' || (rows && rows.length > 0 && rows[0] && rows[0].total !== undefined && rows[0].percent !== undefined)) {
+        renderRetentionTable(widget, body, response);
+        return;
+    }
+    if (series && series.length > 0) {
+        renderTimeseries(widget, body, response, granularity);
+        return;
+    }
+    if (rows && rows.length > 0) {
+        if (chart === 'table' || kind === 'table') {
+            if (rows[0] && rows[0].count === undefined && rows[0].value !== undefined) {
+                renderStatsTable(widget, body, response);
+            } else {
+                renderDistributionTable(widget, body, response);
+            }
+        } else {
+            renderDistributionChart(widget, body, response);
+        }
+        return;
+    }
+
+    if (response.value !== undefined || response.value === null) {
+        renderKpi(widget, body, response);
+        return;
+    }
+    showEmpty(body);
+}
+
+// ---------------------------------------------------------------------------
+// Legacy widget rendering
+// ---------------------------------------------------------------------------
+
+async function renderLegacyWidget(widget, body, domId) {
+    const res = await api('/api/dashboard/query', {
+        method: 'POST',
+        body: JSON.stringify({
+            project_id: widget.projectId,
+            table: widget.table,
+            metric: widget.metric,
+            dimension: widget.dimension,
+            filters: widget.filters
+        })
+    });
+    if (res.status !== 200) {
+        showError(body, res.error || 'Failed to load legacy query');
+        return;
+    }
+    let rawData = Array.isArray(res.data) ? res.data : [];
+
+    if (widget.formula && widget.formula.trim() !== '') {
+        try {
+            rawData = rawData.map(item => ({
+                ...item,
+                count: evaluateFormula(widget.formula, Number(item.count))
+            }));
+        } catch (err) {
+            console.error('Formula error', err);
+        }
+    }
+
+    body.innerHTML = '';
+    if (widget.chartType === 'kpi') {
+        const total = rawData.reduce((acc, curr) => acc + (Number(curr.count) || 0), 0);
+        renderKpi(widget, body, { value: total, unit: widget.metric === 'unique_users' ? 'users' : 'count', meta: {} });
+        return;
+    }
+    if (rawData.length === 0) {
+        showEmpty(body);
+        return;
+    }
+
+    const palette = paletteFor(widget.colorPalette);
+    const labels = rawData.map(item => String(item.name === undefined ? '' : item.name));
+    const values = rawData.map(item => Number(item.count) || 0);
+    const bg = values.map((_, i) => hexToRgba(palette.colors[i % palette.colors.length], 0.82));
+    const borders = values.map((_, i) => palette.colors[i % palette.colors.length]);
+    const unit = widget.metric === 'unique_users' ? 'users' : 'count';
+    const type = widget.chartType || 'bar';
+
+    const canvas = document.createElement('canvas');
+    const chartWrap = document.createElement('div');
+    chartWrap.className = 'widget-chart-wrap';
+    chartWrap.appendChild(canvas);
+    body.appendChild(chartWrap);
+
+    const isCircular = ['pie', 'doughnut', 'polarArea', 'radar'].includes(type);
+    const options = commonChartOptions(widget, unit, 'day', { cartesian: !isCircular });
+    if (type === 'line') {
+        options.scales.y.ticks.callback = (value) => formatUnit(value, unit, { lang: 'en', compact: true });
+    }
+
+    createChart(canvas, {
+        type,
+        data: {
+            labels,
+            datasets: [{
+                label: widget.title,
+                data: values,
+                backgroundColor: type === 'line' ? hexToRgba(palette.colors[0], 0.14) : bg,
+                borderColor: type === 'line' ? palette.colors[0] : borders,
+                borderWidth: 2,
+                tension: 0.32,
+                fill: type === 'line',
+                pointRadius: 2
+            }]
+        },
+        options
+    }, `chart-${domId}`);
+}
+
+// ---------------------------------------------------------------------------
+// Card construction
+// ---------------------------------------------------------------------------
+
+export async function buildWidgetDOM({ w, idx, grid, callbacks }) {
+    const {
+        editWidget, editJsonWidget, duplicateWidget, deleteWidget,
+        swapWidgets, saveState, renderAllWidgets, getRange
+    } = callbacks;
+
+    const widget = normalizeWidget(w, w && w.projectId) || w;
+    if (!widget) return;
+    const domId = `dw-${idx}-${Math.random().toString(36).slice(2, 8)}`;
+    widget._domId = domId;
+
+    const widthSpan = Math.max(1, Math.min(4, parseInt(widget.widthSpan || '2', 10) || 2));
+    const heightSpan = ['small', 'medium', 'large'].includes(widget.heightSpan) ? widget.heightSpan : 'medium';
+    const preset = widget.presetId ? getPreset(widget.presetId) : null;
+    const badge = preset ? preset.badge : (widget.engine === WIDGET_ENGINE ? 'Metric' : 'Classic');
+    const description = widget.engine === WIDGET_ENGINE
+        ? (widget.metric && widget.metric.description) || (preset && preset.description) || ''
+        : (widget.formula ? `Formula: ${widget.formula}` : 'Classic query widget');
+
+    const card = document.createElement('div');
+    card.className = `card builder-card widget-card widget-h-${heightSpan}`;
+    card.dataset.index = String(idx);
+    card.style.setProperty('--span', String(widthSpan * 3));
 
     card.innerHTML = `
-        <div class="card-header widget-header" style="cursor: grab; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding: 10px 16px;">
-            <div style="display: flex; align-items: center; gap: 8px;">
-                <span style="font-weight: bold; font-size: 14px; text-transform: uppercase; letter-spacing: 0.5px;">${escapeHtml(w.title)}</span>
-                <div class="info-tooltip" title="${escapeAttr(formulaTooltip)} | Metric: ${escapeAttr(w.metric)}" style="cursor: help; color: var(--accent); font-size: 12px; border: 1px solid var(--accent); border-radius: 50%; width: 18px; height: 18px; display: flex; align-items: center; justify-content: center; font-weight: bold;">?</div>
+        <div class="widget-header">
+            <div class="widget-header-left">
+                <span class="widget-drag" title="Drag to reorder" aria-hidden="true">⋮⋮</span>
+                <div class="widget-title-wrap">
+                    <span class="widget-title">${escapeHtml(widget.title || 'Untitled Widget')}</span>
+                    <span class="widget-badge">${escapeHtml(badge || 'Widget')}</span>
+                    ${description ? `<span class="widget-info" title="${escapeAttr(description)}" aria-label="${escapeAttr(description)}">i</span>` : ''}
+                </div>
             </div>
-            <div style="display: flex; gap: 6px; align-items: center;">
-                <button class="btn btn-sm" style="padding: 2px 8px; font-size: 11px;" id="${widgetId}-json">{ } JSON</button>
-                <button class="btn btn-sm" style="padding: 2px 8px; font-size: 11px;" id="${widgetId}-edit">⚙ Edit</button>
-                <button class="btn btn-sm btn-danger" style="padding: 2px 8px; font-size: 11px;" id="${widgetId}-del">❌</button>
+            <div class="widget-actions">
+                <button type="button" class="btn-icon widget-action" data-action="edit" title="Edit widget" aria-label="Edit widget">✎</button>
+                <button type="button" class="btn-icon widget-action" data-action="duplicate" title="Duplicate widget" aria-label="Duplicate widget">⧉</button>
+                <button type="button" class="btn-icon widget-action" data-action="json" title="View or edit JSON" aria-label="Widget JSON">{ }</button>
+                <button type="button" class="btn-icon btn-danger-icon widget-action" data-action="delete" title="Delete widget" aria-label="Delete widget">✕</button>
             </div>
         </div>
-        <div style="flex: 1; padding: 15px; position: relative; display: flex; align-items: center; justify-content: center; min-height: 0;">
-            ${w.chartType === 'kpi' 
-                ? `<div id="${widgetId}-kpi-container" style="text-align: center;">
-                     <span style="font-size: 56px; font-weight: 900; line-height: 1; font-family: monospace; letter-spacing: -2px; color: var(--primary);" id="${widgetId}-kpi-value">...</span>
-                     <p style="margin-top: 10px; font-size: 12px; color: var(--text-secondary); text-transform: uppercase;">Total Aggregated</p>
-                   </div>`
-                : `<canvas id="${widgetId}"></canvas>`
-            }
+        <div class="widget-body" id="${domId}-body">
+            <div class="widget-loading"><span class="spinner"></span></div>
         </div>
-        <div class="resize-handle" id="${widgetId}-resize" style="position: absolute; bottom: 0; right: 0; width: 16px; height: 16px; cursor: nwse-resize; background: linear-gradient(135deg, transparent 50%, var(--text-secondary) 50%); border-bottom-right-radius: 12px; opacity: 0.5;"></div>
+        <div class="resize-handle" id="${domId}-resize" title="Drag to resize"></div>
     `;
 
     grid.appendChild(card);
 
-    // Drag and drop events
-    card.ondragstart = (e) => {
-        e.dataTransfer.setData('text/plain', idx);
-        card.style.opacity = '0.5';
-    };
-    card.ondragend = () => {
-        card.style.opacity = '1';
-    };
-    card.ondragover = (e) => {
+    const body = card.querySelector(`#${domId}-body`);
+    const dragHandle = card.querySelector('.widget-drag');
+    const resizer = card.querySelector(`#${domId}-resize`);
+
+    // Drag and drop reorder via the handle only, so buttons stay clickable.
+    dragHandle.draggable = true;
+    dragHandle.addEventListener('dragstart', (e) => {
+        e.dataTransfer.setData('text/plain', String(idx));
+        e.dataTransfer.effectAllowed = 'move';
+        card.classList.add('dragging');
+    });
+    card.addEventListener('dragend', () => {
+        card.classList.remove('dragging');
+    });
+    card.addEventListener('dragover', (e) => {
         e.preventDefault();
-        card.style.border = '2px dashed var(--accent)';
-    };
-    card.ondragleave = () => {
-        card.style.border = '1px solid var(--border)';
-    };
-    card.ondrop = async (e) => {
+        card.classList.add('drag-over');
+    });
+    card.addEventListener('dragleave', () => {
+        card.classList.remove('drag-over');
+    });
+    card.addEventListener('drop', async (e) => {
         e.preventDefault();
-        card.style.border = '1px solid var(--border)';
-        const fromIdx = parseInt(e.dataTransfer.getData('text/plain'));
-        if (!isNaN(fromIdx) && fromIdx !== idx) {
+        card.classList.remove('drag-over');
+        const fromIdx = parseInt(e.dataTransfer.getData('text/plain'), 10);
+        if (!Number.isNaN(fromIdx) && fromIdx !== idx && typeof swapWidgets === 'function') {
             await swapWidgets(fromIdx, idx);
         }
-    };
+    });
 
-    // Resizing logic
-    const resizer = document.getElementById(`${widgetId}-resize`);
-    resizer.onmousedown = (e) => {
+    // Pointer resize with snapped column spans.
+    resizer.addEventListener('mousedown', (e) => {
         e.preventDefault();
         e.stopPropagation();
         const startX = e.clientX;
         const startY = e.clientY;
-        const startWidthSpan = parseInt(w.widthSpan || 2);
-        const startHeight = card.offsetHeight;
-        
+        const startWidthPx = card.offsetWidth;
+        const startHeightPx = card.offsetHeight;
+        const gridWidth = grid.clientWidth || 1200;
+        const startSpan = widthSpan;
+        let newSpan = startSpan;
+        let newHeight = heightSpan;
+
+        document.body.classList.add('widget-resizing');
+
         const onMouseMove = (moveEvent) => {
             const dx = moveEvent.clientX - startX;
             const dy = moveEvent.clientY - startY;
-            
-            let newSpan = startWidthSpan + Math.round(dx / 200);
-            newSpan = Math.max(1, Math.min(4, newSpan));
-            card.style.gridColumn = `span ${newSpan}`;
-            
-            let newHeightSpan = w.heightSpan;
-            if (startHeight + dy < 320) newHeightSpan = 'small';
-            else if (startHeight + dy > 450) newHeightSpan = 'large';
-            else newHeightSpan = 'medium';
-            
-            card.style.height = newHeightSpan === 'small' ? '280px' : newHeightSpan === 'large' ? '500px' : '390px';
-            
-            w.widthSpan = newSpan.toString();
-            w.heightSpan = newHeightSpan;
+            const totalWidth = Math.max(120, startWidthPx + dx);
+            newSpan = Math.max(1, Math.min(4, Math.round((totalWidth / gridWidth) * 4)));
+            const totalHeight = startHeightPx + dy;
+            newHeight = totalHeight < 250 ? 'small' : totalHeight > 420 ? 'large' : 'medium';
+            card.style.setProperty('--span', String(newSpan * 3));
+            card.classList.remove('widget-h-small', 'widget-h-medium', 'widget-h-large');
+            card.classList.add(`widget-h-${newHeight}`);
         };
-        
+
         const onMouseUp = async () => {
             document.removeEventListener('mousemove', onMouseMove);
             document.removeEventListener('mouseup', onMouseUp);
-            saveState();
-            await renderAllWidgets(); 
+            document.body.classList.remove('widget-resizing');
+            if (newSpan !== startSpan || newHeight !== heightSpan) {
+                widget.widthSpan = String(newSpan);
+                widget.heightSpan = newHeight;
+                if (callbacks.widgets && callbacks.widgets[idx]) {
+                    callbacks.widgets[idx].widthSpan = String(newSpan);
+                    callbacks.widgets[idx].heightSpan = newHeight;
+                }
+                if (typeof saveState === 'function') saveState();
+                if (typeof renderAllWidgets === 'function') await renderAllWidgets();
+            }
         };
-        
+
         document.addEventListener('mousemove', onMouseMove);
         document.addEventListener('mouseup', onMouseUp);
-    };
+    });
 
-    document.getElementById(`${widgetId}-json`).onclick = () => editJsonWidget(idx);
-    document.getElementById(`${widgetId}-edit`).onclick = () => editWidget(idx);
-    document.getElementById(`${widgetId}-del`).onclick = () => deleteWidget(idx);
+    card.querySelector('[data-action="edit"]').onclick = () => editWidget(idx);
+    card.querySelector('[data-action="duplicate"]').onclick = () => {
+        if (typeof duplicateWidget === 'function') duplicateWidget(idx);
+    };
+    card.querySelector('[data-action="json"]').onclick = () => editJsonWidget(idx);
+    card.querySelector('[data-action="delete"]').onclick = () => deleteWidget(idx);
 
     try {
-        const { data: queryResponse } = await api('/api/dashboard/query', {
-            method: 'POST',
-            body: JSON.stringify({
-                project_id: w.projectId,
-                table: w.table,
-                metric: w.metric,
-                dimension: w.dimension,
-                filters: w.filters
-            })
-        });
-
-        let rawData = queryResponse || [];
-        
-        // Custom Formula Engine (safe arithmetic parser, no eval)
-        if (w.formula && w.formula.trim() !== '') {
-            try {
-                rawData = rawData.map(item => ({
-                    ...item,
-                    count: evaluateFormula(w.formula, Number(item.count))
-                }));
-            } catch(e) {
-                console.error("Formula error", e);
+        if (widget.engine === WIDGET_ENGINE) {
+            const range = typeof getRange === 'function' ? getRange() : {};
+            const payload = buildMetricRequest(widget, range);
+            if (!payload) {
+                showError(body, 'Widget is missing a project or has an invalid query.');
+                return;
             }
-        }
-        
-        if (w.chartType === 'kpi') {
-            const total = rawData.reduce((acc, curr) => acc + curr.count, 0);
-            const kpiVal = document.getElementById(`${widgetId}-kpi-value`);
-            if (kpiVal) {
-                kpiVal.innerText = Number(total).toLocaleString();
+            const res = await api('/api/dashboard/metric', {
+                method: 'POST',
+                body: JSON.stringify(payload)
+            });
+            if (!card.isConnected) return;
+            if (res.status !== 200) {
+                showError(body, res.error || `Request failed (${res.status})`);
+                return;
             }
-            return;
-        }
-
-        const labels = rawData.map(item => item.name);
-        const dataCounts = rawData.map(item => item.count);
-
-        let paletteBgs = [];
-        let paletteBorders = [];
-
-        if (w.colorPalette === 'cyberpunk') {
-            paletteBgs = ['rgba(255, 234, 167, 0.85)', 'rgba(253, 121, 168, 0.85)', 'rgba(0, 206, 201, 0.85)', 'rgba(225, 112, 85, 0.85)', 'rgba(116, 185, 255, 0.85)'];
-            paletteBorders = ['#ffeaa7', '#fd79a8', '#00cec9', '#e17055', '#74b9ff'];
-        } else if (w.colorPalette === 'toxic_mint') {
-            paletteBgs = ['rgba(0, 184, 148, 0.85)', 'rgba(85, 239, 196, 0.85)', 'rgba(0, 206, 201, 0.85)', 'rgba(129, 236, 236, 0.85)', 'rgba(250, 177, 160, 0.85)'];
-            paletteBorders = ['#00b894', '#55efc4', '#00cec9', '#81ecec', '#fab1a0'];
-        } else if (w.colorPalette === 'ocean_breeze') {
-            paletteBgs = ['rgba(9, 132, 227, 0.85)', 'rgba(116, 185, 255, 0.85)', 'rgba(0, 184, 148, 0.85)', 'rgba(162, 155, 254, 0.85)', 'rgba(253, 121, 168, 0.85)'];
-            paletteBorders = ['#0984e3', '#74b9ff', '#00b894', '#a29bfe', '#fd79a8'];
+            renderMetricResponse(widget, body, res.data, range);
         } else {
-            paletteBgs = ['rgba(108, 92, 231, 0.85)', 'rgba(162, 155, 254, 0.85)', 'rgba(253, 121, 168, 0.85)', 'rgba(253, 203, 110, 0.85)', 'rgba(9, 132, 227, 0.85)'];
-            paletteBorders = ['#6c5ce7', '#a29bfe', '#fd79a8', '#fdcb6e', '#0984e3'];
+            await renderLegacyWidget(widget, body, domId);
         }
-
-        const backgroundColors = dataCounts.map((_, i) => paletteBgs[i % paletteBgs.length]);
-        const borderColors = dataCounts.map((_, i) => paletteBorders[i % paletteBorders.length]);
-
-        const canvas = document.getElementById(widgetId);
-        if (!canvas) return;
-
-        const chartConfig = {
-            type: w.chartType,
-            data: {
-                labels: labels.length > 0 ? labels : ['No Data'],
-                datasets: [{
-                    label: w.title,
-                    data: dataCounts.length > 0 ? dataCounts : [0],
-                    backgroundColor: w.chartType === 'line' ? backgroundColors[0] : backgroundColors,
-                    borderColor: w.chartType === 'line' ? borderColors[0] : borderColors,
-                    borderWidth: 2,
-                    tension: w.chartType === 'line' ? 0.35 : 0,
-                    fill: w.chartType === 'line'
-                }]
-            },
-            options: {
-                responsive: true,
-                maintainAspectRatio: false,
-                plugins: {
-                    legend: {
-                        display: w.showLegend,
-                        position: 'bottom',
-                        labels: { color: '#b2bec3', font: { size: 10, family: 'monospace' } }
-                    }
-                },
-                scales: w.chartType === 'line' || w.chartType === 'bar' ? {
-                    y: {
-                        grid: { color: w.showGridlines ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0)' },
-                        ticks: { color: '#636e72', font: { family: 'monospace', size: 9 } },
-                        title: { display: !!w.yAxisLabel, text: w.yAxisLabel || '', color: '#b2bec3', font: { size: 10 } }
-                    },
-                    x: {
-                        grid: { display: false },
-                        ticks: { color: '#636e72', font: { family: 'monospace', size: 9 } },
-                        title: { display: !!w.xAxisLabel, text: w.xAxisLabel || '', color: '#b2bec3', font: { size: 10 } }
-                    }
-                } : {}
-            }
-        };
-
-        window.activeDashboardCharts[widgetId] = new Chart(canvas, chartConfig);
-
     } catch (err) {
-        console.error('Failed to render dynamic widget data', err);
-        const ctx = document.getElementById(widgetId);
-        if (ctx) {
-            const parent = ctx.parentElement;
-            parent.innerHTML = `
-                <div style="text-align: center; color: var(--error); padding: 20px;">
-                    <p style="font-weight: bold; margin-bottom: 6px;">Data Ingestion Error</p>
-                    <p style="font-size: 11px; opacity: 0.85;">${escapeHtml(err.message || 'Unable to connect to dynamic compiler')}</p>
-                </div>
-            `;
-        }
+        console.error('Failed to render widget', err);
+        showError(body, err && err.message ? err.message : 'Unexpected rendering error');
     }
+}
+
+export function destroyAllWidgetCharts() {
+    Object.keys(window.activeDashboardCharts || {}).forEach(destroyChart);
 }
