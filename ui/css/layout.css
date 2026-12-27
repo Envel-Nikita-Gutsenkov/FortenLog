@@ -10,7 +10,12 @@
     padding: 24px 0;
     border-right: 1px solid rgba(0,0,0,0.2);
     z-index: 1000;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
 }
+.sidebar-primary::-webkit-scrollbar { width: 0; }
 
 .sidebar-primary .logo { 
     width: 36px; 
@@ -58,6 +63,11 @@
     background: var(--bg-sub); 
     border-right: 1px solid var(--border);
     padding: 24px 12px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    min-height: 0;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
 }
 
 .sub-nav-section { margin-bottom: 30px; }

@@ -20,6 +20,7 @@ export async function renderDocs(container) {
                 top: 20px;
                 max-height: calc(100vh - 100px);
                 overflow-y: auto;
+                overscroll-behavior: contain;
                 padding-right: 4px;
             }
             .docs-sidebar::-webkit-scrollbar { width: 4px; }
@@ -2792,7 +2793,7 @@ cd FortenLog
 chmod +x setup.sh
 ./setup.sh          # Windows PowerShell: .\setup.ps1</pre>
                         </div>
-                        <p>The script asks for port, domain and admin user, writes <code>.env</code> with mode <code>600</code> and never overwrites credentials on an existing installation. If no password is supplied, a random admin password is generated and shown once (or written to <code>data/.initial_admin_password</code> when the binary starts without <code>FORTENLOG_ADMIN_PASS</code>). Compose binds the app to <code>127.0.0.1:${PORT}</code> by default; put a reverse proxy in front for public traffic.</p>
+                        <p>The script asks for port, domain and admin user, writes <code>.env</code> with mode <code>600</code> and never overwrites credentials on an existing installation. If no password is supplied, a random admin password is generated and shown once (or written to <code>data/.initial_admin_password</code> when the binary starts without <code>FORTENLOG_ADMIN_PASS</code>). Compose binds the app to <code>127.0.0.1:\${PORT}</code> by default; put a reverse proxy in front for public traffic.</p>
 
                         <h3>Option 2 — Guided production deployment</h3>
                         <div class="code-box">
@@ -2933,7 +2934,12 @@ chmod +x prod_deploy.sh prod_update.sh backup.sh
             }
         }
         if (scroll) {
-            window.scrollTo({ top: 0, behavior: 'smooth' });
+            // The view scrolls inside #view-content, not the window.
+            if (typeof container.scrollTo === 'function') {
+                container.scrollTo({ top: 0, behavior: 'smooth' });
+            } else {
+                container.scrollTop = 0;
+            }
         }
         buildToc(targetTab);
     };
@@ -3072,14 +3078,21 @@ chmod +x prod_deploy.sh prod_update.sh backup.sh
     topBtn.className = 'docs-top-btn';
     topBtn.setAttribute('aria-label', 'Scroll to top');
     topBtn.textContent = '↑';
-    topBtn.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
+    topBtn.addEventListener('click', () => {
+        if (typeof container.scrollTo === 'function') {
+            container.scrollTo({ top: 0, behavior: 'smooth' });
+        } else {
+            container.scrollTop = 0;
+        }
+    });
     container.querySelector('.docs-container')?.appendChild(topBtn);
 
     const onScroll = () => {
-        const visible = window.scrollY > 400;
+        const visible = container.scrollTop > 400;
         topBtn.classList.toggle('visible', visible);
     };
-    window.addEventListener('scroll', onScroll, { passive: true });
+    // Assign rather than addEventListener so re-rendering docs does not stack listeners.
+    container.onscroll = onScroll;
     onScroll();
 
     // Populate project selector and DSN display
