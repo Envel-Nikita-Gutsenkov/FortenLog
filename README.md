@@ -1,31 +1,31 @@
 <div align="center">
   <img src="docs/assets/screenshots/logo.png" alt="FortenLog Logo" width="200" style="border-radius: 12px; margin-bottom: 16px;">
   <h1>FortenLog</h1>
-  <p><b>The Ultimate Telemetry, Analytics & Crash Reporting Engine.</b></p>
-  <p><i>Zero-bloat. Phenomenal throughput. Drop-in compatibility.</i></p>
+  <p><b>Self-hosted crash reporting, product analytics and uptime monitoring in a single Rust binary.</b></p>
+  <p><i>Sentry/PostHog-compatible ingestion · embedded SQLite storage · built-in web UI</i></p>
 
   <p>
-    <a href="#features"><img src="https://img.shields.io/badge/Architecture-Rust-f74c00?style=for-the-badge&logo=rust" alt="Rust"></a>
-    <a href="#compatibility"><img src="https://img.shields.io/badge/SDKs-Sentry%20%7C%20PostHog-6f42c1?style=for-the-badge&logo=sentry" alt="SDKs"></a>
+    <a href="#capabilities"><img src="https://img.shields.io/badge/Backend-Rust-f74c00?style=for-the-badge&logo=rust" alt="Rust"></a>
+    <a href="#ingestion-and-sdk-compatibility"><img src="https://img.shields.io/badge/Ingestion-Sentry%20%7C%20PostHog-6f42c1?style=for-the-badge&logo=sentry" alt="Sentry and PostHog compatible"></a>
     <a href="#license"><img src="https://img.shields.io/badge/License-AGPLv3-blue?style=for-the-badge" alt="License"></a>
   </p>
 </div>
 
 > [!WARNING]
-> **Public Beta Notice**
-> FortenLog is currently in public Beta. While it is stable and highly optimized, breaking changes to the API or storage engine may still occur. Use in production with caution.
+> **Public Beta**
+> FortenLog is in active development. APIs, database schemas and deployment scripts may change between releases. Keep backups and test upgrades before using it in production.
 
 ---
 
 ## 📸 Screenshots
 
 <p align="center">
-  <b>Issues Feed & Error Tracking</b><br>
+  <b>Issues Feed &amp; Error Tracking</b><br>
   <img src="docs/assets/screenshots/issues_dark.png" width="800" alt="Issues Feed" />
 </p>
 
 <p align="center">
-  <b>Analytics & Telemetry Dashboard</b><br>
+  <b>Analytics &amp; Insights (per project)</b><br>
   <img src="docs/assets/screenshots/analytics_dark.png" width="800" alt="Analytics Dashboard" />
 </p>
 
@@ -37,13 +37,13 @@
         <img src="docs/assets/screenshots/login.png" width="100%" alt="Login Portal" />
       </td>
       <td align="center" width="50%">
-        <b>Uptime Monitoring Probes</b><br>
+        <b>Uptime Monitoring</b><br>
         <img src="docs/assets/screenshots/uptime_dark.png" width="100%" alt="Uptime Monitoring" />
       </td>
     </tr>
     <tr>
       <td align="center" width="50%">
-        <b>Issue Details (Highlights)</b><br>
+        <b>Issue Details (Overview)</b><br>
         <img src="docs/assets/screenshots/issue_info_main_dark.png" width="100%" alt="Issue Details Overview" />
       </td>
       <td align="center" width="50%">
@@ -53,7 +53,7 @@
     </tr>
     <tr>
       <td align="center" width="50%">
-        <b>Global Events Explorer</b><br>
+        <b>Events Explorer</b><br>
         <img src="docs/assets/screenshots/events_dark.png" width="100%" alt="Events Log" />
       </td>
       <td align="center" width="50%">
@@ -63,7 +63,7 @@
     </tr>
     <tr>
       <td align="center" width="50%">
-        <b>Storage Management & Compaction</b><br>
+        <b>Storage Management &amp; Backups</b><br>
         <img src="docs/assets/screenshots/storage_dark.png" width="100%" alt="Storage and Backups" />
       </td>
       <td align="center" width="50%">
@@ -73,7 +73,7 @@
     </tr>
     <tr>
       <td align="center" width="50%">
-        <b>Sleek Light Theme support</b><br>
+        <b>Light Theme</b><br>
         <img src="docs/assets/screenshots/issues_light.png" width="100%" alt="Issues Light Theme" />
       </td>
       <td align="center" width="50%">
@@ -85,198 +85,285 @@
 
 ---
 
-## 🛑 The Problem with Modern Telemetry
-If you are building software today, you have two bad choices for telemetry:
-1. **The Industrial Behemoths:** They consume dozens of gigabytes of RAM, require complex Elasticsearch/Kafka clusters to maintain, take days to deploy, and cost a fortune to run.
-2. **The "Simple" Loggers:** They provide just an elementary log viewer with no real analytical depth. They lack custom dashboards and proper SDK integrations. In contrast, FortenLog offers deep, Sentry-like analytics and extensive features, all while consuming drastically fewer hardware resources (both memory and disk space) than anything else on the market.
+## What is FortenLog?
 
-## ⚡ The FortenLog Solution
-FortenLog is built from the ground up in **async Rust** to solve both problems simultaneously. It is an enterprise-grade observability suite packaged into a **single, incredibly optimized binary**. 
+FortenLog is a compact, self-hosted observability server for teams and projects that want to keep telemetry data on their own infrastructure without running a multi-service stack (database cluster, message broker, search cluster, etc.).
 
-### 🌍 Built for Total Control & Compliance
-* **Runs Anywhere:** From the most powerful dedicated servers down to the **cheapest, smallest VPS** with just 2GB of RAM.
-* **Perfect for Any Scale:** Excellent for small and medium-sized projects that don't want to pay massive SaaS telemetry fees, while scaling flawlessly for larger traffic spikes.
-* **Strict Privacy Laws (GDPR/HIPAA):** Because you self-host FortenLog entirely on your own infrastructure, no third-party ever sees your user data. It is the perfect solution for countries with data residency and privacy laws. **You own your data, you control the infrastructure.**
+It is designed as a **single Rust server + SQLite databases + static web UI**:
 
-By stripping away JVM, Kafka, and Elasticsearch dependencies, FortenLog is **up to 100x more resource-efficient and economical** than self-hosting traditional Sentry or PostHog clusters, while providing flawless drop-in compatibility for their SDKs. It provides industrial-scale crash reporting, deep custom analytics, and server uptime monitoring—all while consuming a fraction of the hardware resources.
+- Ingest Sentry-style crash envelopes and PostHog-style analytics events.
+- Group errors into issues, inspect stack traces and raw event payloads.
+- Explore per-project telemetry: OS/browser shares, releases, regions and custom events.
+- Build custom dashboards and widgets with a visual editor and metric catalog.
+- Monitor HTTP(S) endpoints with periodic probes.
+- Keep data bounded with retention rules, PII masking, backups and vacuuming.
 
----
-
-## ✨ Why FortenLog? (Key Capabilities)
-
-### 1. 🔌 Native Drop-In Sentry & PostHog Compatibility
-You do **not** need to rewrite your application or use experimental SDKs. FortenLog natively speaks the ingestion protocols of standard industry SDKs.
-* **Crash Reporting:** Point your official `sentry-sdk` (Node, Python, Java, Rust, Electron) to your FortenLog server. It automatically parses Sentry envelopes, intercepts unhandled exceptions, and captures local stack traces.
-* **Custom Analytics:** Point `posthog-js` or `posthog-node` to FortenLog. It captures pageviews, tracks custom button clicks, and stores deeply nested analytical properties with zero extra configuration.
-
-### 2. 🚀 Phenomenal Performance & Resource Efficiency
-FortenLog processes massive amounts of data on hardware that would normally choke other systems.
-* **Asynchronous Queues:** HTTP requests are absorbed instantly (`200 OK`) and pushed into a Tokio MPSC channel buffer. Spikes of 10,000+ RPS are absorbed without breaking a sweat.
-* **Batched Disk I/O:** The background worker groups hundreds of events into a single SQLite transaction. This minimizes raw disk operations, maximizing NVMe throughput.
-* **High-Speed Reads:** The analytical dashboard utilizes Write-Ahead Logging (WAL) and targeted indexing. Even complex aggregations over millions of rows render in the dashboard instantaneously.
-
-**Observed Scaling Behavior:**
-* 🟢 **Idle State:** Negligible system footprint with near-zero background CPU and RAM consumption.
-* 🟡 **Sustained Traffic:** Batch transactions collapse hundreds of disk writes into a single commit, keeping overall system resource usage extremely low.
-* 🔴 **Massive Spikes:** High-capacity memory buffers absorb heavy client traffic spikes without exhausting host server memory, maintaining sub-millisecond API response times.
-
-### 3. 🛡️ Absolute Data Isolation (Per-Project Resources)
-We do not dump all your logs into one massive, slow database table. 
-Every project in FortenLog receives its own **physically isolated SQLite database file**. 
-* **Zero Cross-Talk:** An aggressive analytical query in Project A will never lock up or slow down the ingestion queue of Project B.
-* **Dynamic Connection Pools:** Project pools are loaded into memory dynamically on-demand and cached securely.
-
-### 4. 🧹 Automatic GDPR-Compliant Storage Policies
-You don't need to write manual cron jobs to prevent your disks from filling up. FortenLog implements a highly intelligent storage engine:
-* **Sensitive Data Purging:** By default, PII (IP addresses, specific user agents, deep crash diagnostics) are scrubbed after **14 days**.
-* **Statistical Rollups:** When raw data is deleted, the statistical aggregations (daily active users, crash counts, browser distributions) are strictly preserved! You keep your long-term analytical trends forever, without paying the storage cost of keeping millions of raw rows.
-* **Background Compaction:** A dedicated background worker continuously `VACUUM`s and compresses historical data.
-
-### 5. ⏱️ 60-Second Deployment
-Deploying FortenLog is laughably simple. No external database servers to set up. No Kafka. No Redis. Just one binary.
+It fits small and medium-sized self-hosted deployments and teams that prefer a simple operational model. It is **not** a drop-in replacement for every feature of Sentry or PostHog—only a practical subset needed for many projects.
 
 ---
 
-## 🛠️ Production Deployment
+## Capabilities
 
-FortenLog is designed to be easily deployed on any virtual private server (VPS) or cloud node. Below are the two primary deployment workflows.
+### Ingestion and SDK compatibility
 
-### Method 1: Manual Docker Compose (Recommended for Custom Architectures)
-This is the simplest way to run FortenLog using standard container tools. You can orchestrate the platform using the built-in `docker-compose.yml` config and handle SSL termination using Caddy, Nginx, or an upstream load balancer.
+- **Sentry Envelope endpoint:** `POST /api/:project_id/envelope/?sentry_key=<PROJECT_API_KEY>` (also accepts `X-Sentry-Auth`). Parses envelopes into events, exceptions, stack traces and metadata.
+- **PostHog-compatible endpoints:** `POST /capture`, `/capture/`, `/batch`, `/batch/` with an `api_key`/`token` in the query string or JSON payload.
+- **Bounded async pipeline:** requests are accepted into a bounded in-memory queue and written to SQLite in background batches (`INGEST_CHANNEL_SIZE`, `INGEST_BATCH_SIZE`, `INGEST_BATCH_INTERVAL_SECS`).
+- **Safety limits:** per-IP and per-project rate limits, request/body size limits, batch/event caps, envelope line limits and spam deduplication.
+- **PII stripping on ingest:** common sensitive keys (`password`, `token`, `secret`, `email`, `api_key`, etc.) are removed from stored payloads before persistence.
+- **Normalized telemetry fields:** OS and browser/runtime names are canonicalized on ingest and on read (for example, Electron variants collapse into a single `Electron` entry; Linux distributions collapse into `Linux`).
 
-1. **Clone the repository on your server:**
-   ```bash
-   git clone https://github.com/FortenLog/FortenLog.git
-   cd FortenLog
-   ```
+### Crash and issue tracking
 
-2. **Configure environment variables:**
-   Create a `.env` file in the project root:
-   ```env
-   FORTENLOG_ADMIN_USER=admin
-   FORTENLOG_ADMIN_PASS=secure_password_123_change_me
-   PORT=3000
-   ```
+- Issues feed grouped from incoming errors, with search, sorting, status and project filtering.
+- Issue details with stack trace, breadcrumbs/context, affected users and individual events.
+- Triage actions: mark resolved/unhandled, suppress, set `resolved_in_version`, export issue data, clear project data and delete individual events.
+- Pagination and density modes for large issue lists.
 
-3. **Start the containers:**
-   ```bash
-   docker compose up -d
-   ```
-   The application server is now running locally on port `3000`. You can proxy public traffic to it using your favorite reverse proxy.
+### Per-project analytics
 
-   **Caddyfile Example (Automatic SSL):**
-   ```caddyfile
-   telemetry.yourdomain.com {
-       reverse_proxy 127.0.0.1:3000
-   }
-   ```
+- Analytics & Insights is **per project**; selecting “All Projects” shows a project picker instead of aggregated analytics.
+- OS and browser/runtime distribution bars show **percentage shares** (with counts available in the tooltip).
+- Region map uses explicit geo context or trusted edge headers (not guessed from IP hashes).
+- Release table shows stability, adoption share and user counts.
+- Telemetry event cards show event-type shares as percentages.
+- Analytics are backed by project-level event rows and aggregated PostHog rollups.
 
-   **Nginx Configuration:**
-   ```nginx
-   server {
-       listen 80;
-       server_name telemetry.yourdomain.com;
-       location / {
-           proxy_pass http://127.0.0.1:3000;
-           proxy_set_header Host $host;
-           proxy_set_header X-Real-IP $remote_addr;
-           proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-       }
-   }
-   ```
+### Dashboards and widgets
+
+- Visual custom dashboard builder with saved dashboards.
+- Widget presets, dashboard templates and a project metric catalog.
+- Metric query engine covering unique users, time series, funnels, retention, distributions, version share/timeline, ratios, sums, percent-of-sum, stats and error-free users.
+- Widget editor with chart type, unit, description, note, color palette, width/height, axis labels, legend and grid settings.
+- Dashboard builder UI supports **Russian and English** (language selector); the rest of the interface is primarily English.
+
+### Events explorer
+
+- Browse raw project events with filters (event type, OS, browser, search) and inspect decompressed payloads.
+- CSV export of recent events and project/issue export endpoints.
+- Event deletion for cleanup.
+
+### Uptime monitoring
+
+- HTTP/HTTPS GET probes with configurable interval (10 seconds to 1 day, default 60 seconds).
+- Tracks status code, latency and up/down state, with recent logs and a 24-hour uptime percentage.
+- Outbound requests are filtered to protect against SSRF (private/loopback/link-local/metadata ranges blocked by default; `FORTENLOG_OUTBOUND_ALLOWED_CIDRS` explicitly allows internal targets).
+
+### Storage, retention and backups
+
+- **Per-project SQLite database files** with WAL mode; project data is physically isolated.
+- Optional per-project/global retention window (default **14 days**, configurable from 1 to 3650 days); expired events, sessions and analytics rollups are pruned by a background worker.
+- After `compression_age_days` (default 30), heavy PostHog payloads are removed and old IP/HWID values are masked.
+- Raw payloads are compressed with Zstandard.
+- Manual and system backups, restore, VACUUM, and backup retention limits.
+- Backup/restore commands rely on operator-controlled storage; copy backups off-host for disaster recovery.
+
+### Access control, security and API
+
+- Admin and non-admin users; non-admin accounts are restricted to explicitly assigned project IDs.
+- Server-side sessions with absolute expiry (24 hours) and idle timeout, plus revocation on logout, password change and role/account changes.
+- Argon2id password hashing with rehashing, per-IP/per-account login throttling, progressive delays and uniform login errors.
+- Password-change-required gate for administrative routes.
+- CSRF protection (`X-FortenLog-Request` header plus `Origin` validation), deny-by-default auth middleware, strict CSP, security headers, `Cache-Control: no-store` on admin/API JSON.
+- Trusted reverse-proxy configuration (`FORTENLOG_TRUSTED_PROXIES`) for correct client IP detection.
+- Audit log with masked IPs (never passwords, cookies, full tokens or Authorization headers), configurable retention.
+- Scoped, project-bound API tokens for the `/v1` REST API.
+
+### Deployment model
+
+- Single Rust binary with embedded UI (`rust-embed`), or a hardened Docker image + Compose setup.
+- `setup.sh` (Linux/macOS) and `setup.ps1` (Windows) bootstrap `.env` and Docker Compose.
+- `deployment/prod_deploy.sh` provides a guided VPS deployment with either host Nginx integration or a containerized Nginx proxy, optional TLS certificate setup, admin CIDR allowlist and security hardening.
+- `deployment/prod_update.sh` upgrades while preserving `.env`, credentials and the data volume.
+- `deployment/backup.sh` creates consistent database snapshots with retention.
 
 ---
 
-### Method 2: Automated Production VPS Deployer (Batteries Included)
-For a fully automated, production-hardened setup, we provide an interactive deployment script that installs all dependencies, configures Let's Encrypt certificates, sets up a secure reverse proxy, and implements DDoS protection.
+## Current limitations
 
-1. **Navigate to the deployment suite:**
-   ```bash
-   cd deployment
-   chmod +x prod_deploy.sh prod_update.sh
-   ```
+FortenLog is intentionally small, so some common observability features are not implemented yet:
 
-2. **Execute the interactive deployer:**
-   ```bash
-   ./prod_deploy.sh
-   ```
-
-**What this script does automatically:**
-- **System Dependency Checker:** Verifies or installs Docker and Docker Compose on the host.
-- **SSL Automation:** Configures automated HTTP Let's Encrypt certificates or allows self-signed certificates for intranet/air-gapped networks.
-- **Nginx Rate Limiting:** Sets up Nginx reverse-proxy rules to block ingestion bursts and protect against brute-forcing.
-- **Hardened Security Policies:** Restricts `.env` and volume access permissions on the host system.
+- **Single node only:** SQLite does not provide multi-node replication or high availability. Backups and host failover are the operator's responsibility.
+- **Partial protocol compatibility:** Sentry/PostHog ingestion covers the common envelope/capture flows, not every SDK feature or edge case. Test your SDK version before relying on it.
+- **No alerting/webhooks:** there is no Slack/Discord/email alerting engine.
+- **No TCP or TLS-expiry uptime monitoring:** uptime monitors currently make HTTP(S) requests only.
+- **WebAuthn / TOTP status:** WebAuthn endpoints are mock implementations disabled unless `FORTENLOG_ALLOW_MOCK_WEBAUTHN=true`. TOTP setup/verify endpoints exist, but full 2FA enforcement during login is not implemented yet. Use strong unique passwords and protect the admin interface.
+- **No published performance guarantees:** batching, queueing and SQLite tuning are configurable, but throughput and latency depend on hardware, payload size, retention settings and workload. Benchmark on your own environment.
+- **UI localization is partial:** the dashboard builder has RU/EN translations; most other views are English.
+- **License and beta status:** see the note at the top; review API/DB changes before upgrading.
 
 ---
 
-### 🔄 Updating FortenLog
+## 🛠️ Deployment
 
-To update your installation to the latest version without losing any analytical records:
+### Quick start with the setup scripts
 
-* **If using Method 1:**
-  ```bash
-  git pull
-  docker compose down
-  docker compose up -d --build
-  ```
+On Linux/macOS:
 
-* **If using Method 2:**
-  ```bash
-  cd deployment
-  ./prod_update.sh
-  ```
+```bash
+git clone https://github.com/Envel-Nikita-Gutsenkov/FortenLog.git
+cd FortenLog
+chmod +x setup.sh
+./setup.sh
+```
+
+On Windows (PowerShell):
+
+```powershell
+git clone https://github.com/Envel-Nikita-Gutsenkov/FortenLog.git
+cd FortenLog
+.\setup.ps1
+```
+
+The scripts prompt for the deployment port, domain and admin user. If you leave the password empty, a random admin password is generated and shown once at the end of a successful interactive installation. Configuration is written to `.env` with permissions `600`; never commit `.env`.
+
+### Manual Docker Compose
+
+```bash
+git clone https://github.com/Envel-Nikita-Gutsenkov/FortenLog.git
+cd FortenLog
+```
+
+Create a `.env` file (use your own values; do not reuse example credentials):
+
+```env
+FORTENLOG_ADMIN_USER=admin
+FORTENLOG_ADMIN_PASS=<generate-a-strong-password>
+PORT=3000
+DOMAIN=localhost
+```
+
+Start the container:
+
+```bash
+docker compose up -d --build
+```
+
+By default Compose binds the app to `127.0.0.1:3000`. Put a reverse proxy (Caddy, Nginx, etc.) in front of it for public traffic. The container runs as non-root with a read-only root filesystem, dropped capabilities and a single writable data volume.
+
+**Caddyfile example:**
+
+```caddyfile
+telemetry.example.com {
+    reverse_proxy 127.0.0.1:3000
+}
+```
+
+**Nginx example:**
+
+```nginx
+server {
+    listen 80;
+    server_name telemetry.example.com;
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+Set `FORTENLOG_TRUSTED_PROXIES` to your proxy's source IP/CIDR ranges so forwarded client IP headers are trusted, and set `FORTENLOG_PUBLIC_ORIGIN=https://telemetry.example.com` for origin validation and Secure cookies.
+
+### Guided VPS deployment
+
+The scripts under `deployment/` automate a more complete setup:
+
+```bash
+cd deployment
+chmod +x prod_deploy.sh prod_update.sh backup.sh
+./prod_deploy.sh
+```
+
+`prod_deploy.sh` supports host Nginx integration (existing Nginx on ports 80/443) or a standalone containerized Nginx, configures TLS certificate paths, generates hardened Nginx rules and can restrict the admin panel to an IP/CIDR allowlist. Docker/Docker Compose installation is optional and only offered interactively on supported distributions.
+
+### Updating
+
+```bash
+git pull
+docker compose down
+docker compose up -d --build
+```
+
+Or with the production deployment suite:
+
+```bash
+cd deployment
+./prod_update.sh
+```
+
+Updates preserve `.env`, credentials and the data volume.
+
+### Environment variables
+
+Common settings:
+
+| Variable | Purpose |
+| --- | --- |
+| `PORT` | HTTP listen port (default `3000`). |
+| `FORTENLOG_BIND_ADDR` | Listen address for the binary (default `0.0.0.0`; containers bind internally and Compose publishes to `127.0.0.1`). |
+| `FORTENLOG_DATABASE_URL` | Path to the system database inside the container/data directory. |
+| `FORTENLOG_ADMIN_USER`, `FORTENLOG_ADMIN_PASS` | Initial administrator credentials used on first start. |
+| `FORTENLOG_TRUSTED_PROXIES` | Comma-separated IP/CIDR ranges whose forwarded client IP headers are trusted. |
+| `FORTENLOG_PUBLIC_ORIGIN` | Public HTTPS origin (`https://...`) used for origin checks and Secure cookies. |
+| `FORTENLOG_COOKIE_SECURE` | Force (`true`) or allow disabling (`false`) Secure cookies for local development. |
+| `FORTENLOG_ADMIN_ALLOWED_IPS` | Optional admin-panel IP/CIDR allowlist (separate from public ingestion). |
+| `FORTENLOG_OUTBOUND_ALLOWED_CIDRS` | Allow outbound uptime probes to otherwise blocked internal/private ranges. |
+| `FORTENLOG_AUDIT_RETENTION_DAYS` | Audit log pruning window (default `90`). |
+| `INGEST_CHANNEL_SIZE`, `INGEST_BATCH_SIZE`, `INGEST_BATCH_INTERVAL_SECS` | Ingestion queue and batching tuning. |
+| `RUST_LOG` | Log filter (e.g. `info`). |
 
 ---
 
 ## 💻 Integration Examples
 
-Integrating FortenLog into your apps is completely painless.
+Get the project API key from the project settings in the FortenLog UI.
 
 ### React / Next.js (PostHog Analytics)
+
 ```javascript
 import posthog from 'posthog-js';
 
-// FortenLog natively understands PostHog SDK payloads!
-posthog.init('fl_project_api_key_123', {
-    api_host: 'https://telemetry.yourdomain.com',
-    autocapture: true // Automatically tracks clicks and pageviews
+posthog.init('<PROJECT_API_KEY>', {
+    api_host: 'https://telemetry.example.com',
+    autocapture: true
 });
 
-// Track custom interactions
 posthog.capture('user_purchased_item', {
     item_value: 49.99,
     category: 'electronics'
 });
 ```
 
-### Node.js / Python (Sentry Crash Tracking)
+FortenLog accepts PostHog-style payloads on `/capture`, `/batch` and their trailing-slash variants.
+
+### Node.js (Sentry Crash Tracking)
+
 ```javascript
 import * as Sentry from "@sentry/node";
 
-// ⚠️ Use a numerical ID in the DSN to bypass Sentry's local regex validation
-// Route the actual data using the tunnel option
 Sentry.init({
-  dsn: "https://[API_KEY]@telemetry.yourdomain.com/1",
-  tunnel: "https://telemetry.yourdomain.com/api/[PROJECT_ID]/envelope/?sentry_key=[API_KEY]",
+  dsn: "https://<PROJECT_API_KEY>@telemetry.example.com/1",
+  tunnel: "https://telemetry.example.com/api/<PROJECT_ID>/envelope/?sentry_key=<PROJECT_API_KEY>",
   tracesSampleRate: 1.0,
 });
 
-try {
-  throw new Error("Critical database failure!");
-} catch (e) {
-  Sentry.captureException(e);
-}
+throw new Error("Example exception");
 ```
+
+The envelope endpoint validates `sentry_key` against the project API key and accepts either the `sentry_key` query parameter or the `X-Sentry-Auth` header. Some SDKs validate the DSN format locally; use the `tunnel` option when needed.
 
 ---
 
 ## 🔐 API Tokens (Read Only / Read & Write / Custom)
 
-Administrators can issue scoped API tokens under **Settings → API Keys** for bots, CI/CD, external applications or AI agents. A token is bound to one or more projects and never grants administrative access.
+Administrators can issue scoped API tokens under **Settings → API Keys** for bots, CI/CD, external applications or automation. A token is bound to one or more projects and never grants administrative access.
 
 - **Format:** `flpat_` followed by 64 hex characters (256-bit secret). Only a SHA-256 hash is stored; the full token is shown **once** at creation or rotation.
 - **Header:** `Authorization: Bearer flpat_…` (never send tokens in query strings).
-- **Presets:** *Read Only* (all read scopes for selected projects), *Read & Write* (read scopes + `issues:write`), *Custom* (individual scopes).
+- **Presets:** *Read Only* (read scopes for selected projects), *Read & Write* (read scopes + `issues:write`), *Custom* (individual scopes).
 - **Scopes:** `projects:read`, `issues:read`, `events:read`, `stats:read`, `analytics:read`, `sessions:read`, `uptime:read`, `releases:read`, `issues:write`.
 - **Policy:** optional expiry in days or explicit permanent mode, optional IPv4/IPv6/CIDR allowlist, immediate revocation/rotation, per-token rate limits and audit entries that never contain the secret.
 - **Writes:** `issues:write` allows only triage actions on issues in allowed projects via `PATCH /v1/projects/{project_id}/issues/{issue_id}` with a strict JSON body (`status`, `resolved_in_version`, `is_suppressed`). It does not allow deleting projects/databases, user management, settings changes, secret access, token management or arbitrary SQL.
@@ -285,7 +372,7 @@ Administrators can issue scoped API tokens under **Settings → API Keys** for b
 Example:
 
 ```bash
-export FORTENLOG_TOKEN="flpat_your_token_here"
+export FORTENLOG_TOKEN="flpat_<your_token_here>"
 BASE="https://telemetry.example.com"
 
 # List allowed projects
@@ -310,12 +397,11 @@ Status codes: `200` success, `204` issue updated, `400/422` invalid input, `401`
 
 - **Sessions:** server-side absolute expiry (24 h) and idle timeout; logout, password change and account/role changes revoke sessions. Login uses Argon2id with rehashing, per-IP and per-account throttling, and uniform errors.
 - **Authorization:** deny by default for all admin routes; non-admins are restricted to explicitly allowed projects; the password-change gate blocks administrative APIs until completed.
-- **Browser security:** strict CSP (no inline scripts or `unsafe-eval`), migrated event handlers, `nosniff`, anti-clickjacking, Referrer/Permissions policies, HSTS on HTTPS, `Cache-Control: no-store` on admin/v1 JSON, `X-FortenLog-Request` CSRF header plus Origin validation.
+- **Browser security:** strict CSP (no inline scripts or `unsafe-eval`), DOM/escaping-based rendering, `nosniff`, anti-clickjacking, Referrer/Permissions policies, HSTS on HTTPS, `Cache-Control: no-store` on admin/v1 JSON, `X-FortenLog-Request` CSRF header plus Origin validation.
 - **SQLite & files:** parameterized queries, whitelisted sort/filter fields, validated project IDs confined to the data directory, basename-validated backups/exports, no shell interpolation.
 - **Outbound HTTP & uptime:** HTTP(S) only, private/loopback/link-local/metadata destinations blocked by default, redirects re-validated (max 3), bounded response size/timeouts. For legitimate internal monitoring set `FORTENLOG_OUTBOUND_ALLOWED_CIDRS` explicitly.
-- **Reverse proxy IPs:** set `FORTENLOG_TRUSTED_PROXIES` to comma-separated IP/CIDR ranges of your proxy (for example your Docker bridge subnet) so forwarded client IP headers are trusted only from those peers. When unset, only the direct socket address is used.
-- **Cookie / origin settings:** `FORTENLOG_PUBLIC_ORIGIN=https://your.domain` recommends Secure cookies and Origin validation; `FORTENLOG_COOKIE_SECURE=true|false` can force local HTTP development mode. `FORTENLOG_BIND_ADDR` and `PORT` control the listen address.
-- **Admin allowlist / stealth:** optional Nginx IP/CIDR restriction for the admin panel does not affect Sentry ingestion; server-side login throttling and uniform errors prevent account enumeration.
+- **Reverse proxy IPs:** set `FORTENLOG_TRUSTED_PROXIES` to comma-separated IP/CIDR ranges of your proxy so forwarded client IP headers are trusted only from those peers. When unset, only the direct socket address is used.
+- **Cookie / origin settings:** `FORTENLOG_PUBLIC_ORIGIN=https://your.domain` recommends Secure cookies and Origin validation; `FORTENLOG_COOKIE_SECURE=true|false` can force local HTTP development mode.
 - **Audit retention:** `FORTENLOG_AUDIT_RETENTION_DAYS` (default 90) controls automatic pruning of old audit records. Audit logs contain masked IPs and never passwords, cookies, session secrets, full tokens or Authorization headers.
 - **Containers:** non-root runtime user, read-only root filesystem, dropped capabilities, `no-new-privileges`, writable data volume for SQLite WAL and backups, and healthchecks.
 - **Initial password:** installation scripts prompt for the admin password with hidden input. If left empty, a strong random password is generated and printed once at the end of a successful first install together with the username and panel URL. It is never logged, written to shell history/CI logs, or regenerated on updates.
@@ -323,23 +409,19 @@ Status codes: `200` success, `204` issue updated, `400/422` invalid input, `401`
 
 ---
 
-## 🧩 Industrial Feature Suite
+## 📚 Documentation
 
-Despite its minimal footprint, FortenLog replaces a massive stack of observability tools:
-
-- 📊 **Custom Dashboard Builder:** Create visual bar charts, line graphs, and tables based on any schemaless JSON property sent by your clients.
-- 🚦 **Uptime Monitoring:** Configure HTTP/TCP probes to constantly ping your external microservices. Get SSL expiration warnings and latency graphs directly in the dashboard.
-- 🚨 **Crash Triage:** Manage intercepted stack traces just like you would in Sentry. Mark issues as resolved, assign priority, and monitor regressions.
-- 🔔 **Alerting & Webhooks (Coming Soon):** Dispatch automated alerts to Slack or Discord when a service drops or error rates spike.
-- 🔐 **Hardened Security:** Built-in Argon2id password hashing, active session management, strict IP-binding, and WebAuthn (YubiKey) 2FA support (Coming Soon).
-
----
-
-## 📚 Deep-Dive Documentation
-
-Want to understand the inner workings? Check out our detailed documentation:
-- [Architectural Overview](docs/architecture/overview.md) - Deep dive into our MPSC channels, SQLite WAL optimizations, and rollups.
-- [Security Hardening](docs/security/hardening.md) - Details on CSRF defense, Stealth Mode, and GDPR compliance.
-- [Implementation Details](docs/IMPLEMENTATION_DETAILS.md) - Handlers, database schemas, and data flow.
+- [REST API v1](docs/api/REST_API.md)
+- [Widget schema](docs/WIDGET_SCHEMA.md)
+- [System architecture](docs/architecture/overview.md) and [architectural reference](docs/development/ARCHITECTURAL_REFERENCE.md)
+- [Implementation details](docs/IMPLEMENTATION_DETAILS.md)
+- [User interface guide](docs/USER_INTERFACE_GUIDE.md)
+- [Security hardening](docs/security/hardening.md)
+- [Backup and restore](docs/BACKUP_AND_RESTORE.md)
+- [Docker deployment](docs/deployment/docker.md)
 
 ---
+
+## License
+
+FortenLog is licensed under the **GNU Affero General Public License v3.0**. See [LICENSE](LICENSE).

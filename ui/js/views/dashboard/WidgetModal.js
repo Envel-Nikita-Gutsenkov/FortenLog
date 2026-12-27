@@ -975,86 +975,88 @@ export async function configureWidgetModal({
         container.innerHTML = `
             <div class="wm-grid-2">
                 <div class="wm-field">
-                    <label class="wm-label" for="wm-title">Widget title</label>
-                    <input class="search-input" id="wm-title" type="text" value="${escapeAttr(draft.title || '')}" placeholder="Widget title">
+                    <label class="wm-label" for="wm-title">${escapeHtml(t('meta.title'))}</label>
+                    <input class="search-input" id="wm-title" type="text" value="${escapeAttr(draft.title || '')}" placeholder="${escapeAttr(t('meta.titlePlaceholder'))}">
                 </div>
                 <div class="wm-field">
-                    <label class="wm-label" for="wm-project">Project</label>
+                    <label class="wm-label" for="wm-project">${escapeHtml(t('meta.project'))}</label>
                     <select class="search-input" id="wm-project">
                         ${optionsHtml(projectsList.map(p => ({ id: p.id, name: p.name || p.id })), draft.projectId)}
                     </select>
                 </div>
                 <div class="wm-field">
-                    <label class="wm-label" for="wm-unit">Unit</label>
-                    <select class="search-input" id="wm-unit">${optionsHtml(localizeUnits(UNITS, getLang()), draft.metric.unit)}</select>
+                    <label class="wm-label" for="wm-unit">${escapeHtml(t('meta.unit'))}</label>
+                    <select class="search-input" id="wm-unit">${optionsHtml(localizeUnits(UNITS), draft.metric.unit)}</select>
                 </div>
                 <div class="wm-field">
-                    <label class="wm-label" for="wm-chart">Chart type</label>
+                    <label class="wm-label" for="wm-chart">${escapeHtml(t('meta.chart'))}</label>
                     <select class="search-input" id="wm-chart"></select>
                 </div>
             </div>
             <div class="wm-grid-2">
                 <div class="wm-field">
-                    <label class="wm-label" for="wm-description">Description <span class="wm-hint">(shown as tooltip)</span></label>
-                    <input class="search-input" id="wm-description" type="text" value="${escapeAttr(draft.metric.description || '')}" placeholder="What does this widget show?">
+                    <label class="wm-label" for="wm-description">${escapeHtml(t('meta.description'))} <span class="wm-hint">${escapeHtml(t('meta.descriptionHint'))}</span></label>
+                    <input class="search-input" id="wm-description" type="text" value="${escapeAttr(draft.metric.description || '')}" placeholder="${escapeAttr(t('meta.descriptionPlaceholder'))}">
                 </div>
                 <div class="wm-field">
-                    <label class="wm-label" for="wm-note">Note</label>
-                    <input class="search-input" id="wm-note" type="text" value="${escapeAttr(draft.metric.note || '')}" placeholder="Optional caption">
+                    <label class="wm-label" for="wm-note">${escapeHtml(t('meta.note'))}</label>
+                    <input class="search-input" id="wm-note" type="text" value="${escapeAttr(draft.metric.note || '')}" placeholder="${escapeAttr(t('meta.notePlaceholder'))}">
                 </div>
             </div>
             <div class="wm-grid-2">
                 <div class="wm-field">
-                    <label class="wm-label">Width</label>
+                    <label class="wm-label">${escapeHtml(t('meta.width'))}</label>
                     <select class="search-input" id="wm-width">
-                        <option value="1"${draft.widthSpan === '1' ? ' selected' : ''}>1 column (compact)</option>
-                        <option value="2"${draft.widthSpan === '2' ? ' selected' : ''}>2 columns (half)</option>
-                        <option value="3"${draft.widthSpan === '3' ? ' selected' : ''}>3 columns (wide)</option>
-                        <option value="4"${draft.widthSpan === '4' ? ' selected' : ''}>4 columns (full)</option>
+                        <option value="1"${draft.widthSpan === '1' ? ' selected' : ''}>${escapeHtml(t('meta.width1'))}</option>
+                        <option value="2"${draft.widthSpan === '2' ? ' selected' : ''}>${escapeHtml(t('meta.width2'))}</option>
+                        <option value="3"${draft.widthSpan === '3' ? ' selected' : ''}>${escapeHtml(t('meta.width3'))}</option>
+                        <option value="4"${draft.widthSpan === '4' ? ' selected' : ''}>${escapeHtml(t('meta.width4'))}</option>
                     </select>
                 </div>
                 <div class="wm-field">
-                    <label class="wm-label">Height</label>
+                    <label class="wm-label">${escapeHtml(t('meta.height'))}</label>
                     <select class="search-input" id="wm-height">
-                        <option value="small"${draft.heightSpan === 'small' ? ' selected' : ''}>Small</option>
-                        <option value="medium"${draft.heightSpan === 'medium' ? ' selected' : ''}>Medium</option>
-                        <option value="large"${draft.heightSpan === 'large' ? ' selected' : ''}>Large</option>
+                        <option value="small"${draft.heightSpan === 'small' ? ' selected' : ''}>${escapeHtml(t('meta.heightSmall'))}</option>
+                        <option value="medium"${draft.heightSpan === 'medium' ? ' selected' : ''}>${escapeHtml(t('meta.heightMedium'))}</option>
+                        <option value="large"${draft.heightSpan === 'large' ? ' selected' : ''}>${escapeHtml(t('meta.heightLarge'))}</option>
                     </select>
                 </div>
             </div>
             <div class="wm-grid-2">
                 <div class="wm-field">
-                    <label class="wm-label" for="wm-xaxis">X axis label</label>
-                    <input class="search-input" id="wm-xaxis" type="text" value="${escapeAttr(draft.xAxisLabel || '')}" placeholder="Optional">
+                    <label class="wm-label" for="wm-xaxis">${escapeHtml(t('meta.xAxis'))}</label>
+                    <input class="search-input" id="wm-xaxis" type="text" value="${escapeAttr(draft.xAxisLabel || '')}" placeholder="${escapeAttr(t('meta.optional'))}">
                 </div>
                 <div class="wm-field">
-                    <label class="wm-label" for="wm-yaxis">Y axis label</label>
-                    <input class="search-input" id="wm-yaxis" type="text" value="${escapeAttr(draft.yAxisLabel || '')}" placeholder="Optional">
+                    <label class="wm-label" for="wm-yaxis">${escapeHtml(t('meta.yAxis'))}</label>
+                    <input class="search-input" id="wm-yaxis" type="text" value="${escapeAttr(draft.yAxisLabel || '')}" placeholder="${escapeAttr(t('meta.optional'))}">
                 </div>
             </div>
             <div class="wm-field">
-                <label class="wm-label">Color palette</label>
+                <label class="wm-label">${escapeHtml(t('meta.palette'))}</label>
                 <div class="wm-palettes" id="wm-palettes">
-                    ${PALETTES.map(p => `
-                        <button type="button" class="wm-palette${draft.colorPalette === p.id ? ' active' : ''}" data-palette="${escapeAttr(p.id)}" title="${escapeAttr(paletteLabel(p, getLang()))}">
+                    ${PALETTES.map(p => {
+                        const pName = paletteLabel(p);
+                        return `
+                        <button type="button" class="wm-palette${draft.colorPalette === p.id ? ' active' : ''}" data-palette="${escapeAttr(p.id)}" title="${escapeAttr(pName)}">
                             <span class="wm-palette-swatches">
                                 ${p.colors.slice(0, 4).map(c => `<i style="background:${escapeAttr(c)}"></i>`).join('')}
                             </span>
-                            <span>${escapeHtml(paletteLabel(p, getLang()))}</span>
-                        </button>
-                    `).join('')}
+                            <span>${escapeHtml(pName)}</span>
+                        </button>`;
+                    }).join('')}
                 </div>
             </div>
             <div class="wm-checks">
-                <label class="wm-check"><input type="checkbox" id="wm-legend"${draft.showLegend ? ' checked' : ''}> Show legend</label>
-                <label class="wm-check"><input type="checkbox" id="wm-grid"${draft.showGridlines ? ' checked' : ''}> Show gridlines</label>
+                <label class="wm-check"><input type="checkbox" id="wm-legend"${draft.showLegend ? ' checked' : ''}> ${escapeHtml(t('meta.showLegend'))}</label>
+                <label class="wm-check"><input type="checkbox" id="wm-grid"${draft.showGridlines ? ' checked' : ''}> ${escapeHtml(t('meta.showGridlines'))}</label>
             </div>
         `;
 
         const chartSelect = container.querySelector('#wm-chart');
         const updateChartOptions = (type, selected) => {
             const allowed = allowedChartsForQuery(type);
-            chartSelect.innerHTML = allowed.map(c => `<option value="${escapeAttr(c)}"${c === selected ? ' selected' : ''}>${escapeHtml(chartLabel(c, getLang()))}</option>`).join('');
+            chartSelect.innerHTML = allowed.map(c => `<option value="${escapeAttr(c)}"${c === selected ? ' selected' : ''}>${escapeHtml(chartLabel(c))}</option>`).join('');
         };
 
         updateChartOptions(getQuery().type, draft.metric.chart);
