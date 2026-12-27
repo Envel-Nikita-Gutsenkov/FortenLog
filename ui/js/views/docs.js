@@ -817,7 +817,7 @@ export async function renderDocs(container) {
                             <ul>
                                 <li><strong>Project Registry (<code>/projects</code>)</strong> — create/edit projects, copy DSN/API key, set retention days, cache size MB and GitHub repo link; delete projects.</li>
                                 <li><strong>Storage &amp; Backups (<code>/storage</code>)</strong> — database sizes, free disk space, per-project backup/VACUUM, system backups, restore/delete, maintenance compression.</li>
-                                <li><strong>User Registry (<code>/users</code>)</strong> — admins can create/edit users, assign roles and per-user allowed projects.</li>
+                                <li><strong>User Registry (<code>/users</code>)</strong> — admins can create/edit users, assign roles and per-user allowed projects. Initial and reset password forms include an optional <strong>Generate</strong> button that fills a random cryptographically strong password (20 chars, upper/lower/digit/symbol) and reveals it for copying.</li>
                             </ul>
                         </div>
 

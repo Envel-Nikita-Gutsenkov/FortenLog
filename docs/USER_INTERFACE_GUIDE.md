@@ -9,7 +9,7 @@ The left sidebar contains the primary sections:
 - **Issues** — error grouping and stack traces (Sentry-style events)
 - **Analytics** — per-project usage insights and breakdowns (PostHog-style events)
 - **Uptime** — HTTP(S) monitors and availability history
-- **Users** — user administration (admin)
+- **Users** — user administration (admin). Create-user and reset-password dialogs include an optional **Generate** button for a random 20-character password meeting the policy.
 - **AI** — AI assistant chat workspace
 - **Settings** — profile, security, storage, audit, API keys, AI settings (admin sections depend on role)
 - **Docs** — Platform Documentation

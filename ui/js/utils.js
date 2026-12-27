@@ -61,3 +61,39 @@ export function base64ToBuffer(base64) {
     for (let i = 0; i < binary.length; i++) buffer[i] = binary.charCodeAt(i);
     return buffer.buffer;
 }
+
+/**
+ * Generate a cryptographically random password that satisfies the server policy
+ * (length >= 12, with uppercase, lowercase, digit and symbol). Uses rejection
+ * sampling so characters stay uniformly distributed.
+ */
+export function generatePassword(length = 20) {
+    const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+    const lower = 'abcdefghijkmnopqrstuvwxyz';
+    const digits = '23456789';
+    const symbols = '!@#$%^&*()-_=+[]{}:,.?';
+    const all = upper + lower + digits + symbols;
+    const size = Math.max(12, length);
+    const randomIndex = (max) => {
+        const limit = Math.floor(0x100000000 / max) * max;
+        const buf = new Uint32Array(1);
+        let value;
+        do {
+            crypto.getRandomValues(buf);
+            value = buf[0];
+        } while (value >= limit);
+        return value % max;
+    };
+    const chars = [
+        upper[randomIndex(upper.length)],
+        lower[randomIndex(lower.length)],
+        digits[randomIndex(digits.length)],
+        symbols[randomIndex(symbols.length)],
+    ];
+    while (chars.length < size) chars.push(all[randomIndex(all.length)]);
+    for (let i = chars.length - 1; i > 0; i--) {
+        const j = randomIndex(i + 1);
+        [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+    return chars.join('');
+}

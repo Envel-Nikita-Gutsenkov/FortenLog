@@ -1,6 +1,19 @@
 import { api, refreshData } from '../api.js';
 import { store } from '../store.js';
-import { escapeHtml, escapeAttr } from '../utils.js';
+import { escapeHtml, escapeAttr, generatePassword } from '../utils.js';
+
+function wirePasswordGenerator(content, inputId, buttonId) {
+    const input = content.querySelector(`#${inputId}`);
+    const btn = content.querySelector(`#${buttonId}`);
+    if (!input || !btn) return;
+    btn.addEventListener('click', () => {
+        input.value = generatePassword(20);
+        // Reveal the generated value so the admin can copy it and hand it over.
+        input.type = 'text';
+        input.focus();
+        input.select();
+    });
+}
 
 export async function renderUsers(container) {
     container.innerHTML = `
@@ -161,7 +174,10 @@ window.inviteUser = () => {
                     </div>
                     <div>
                         <label class="text-secondary font-bold" style="font-size: 11px; display: block; margin-bottom: 6px;">INITIAL PASSWORD</label>
-                        <input type="password" id="add-password" class="search-input" style="width: 100%;" placeholder="At least 12 chars with upper, lower, digit and symbol">
+                        <div class="pwd-field">
+                            <input type="password" id="add-password" class="search-input" placeholder="At least 12 chars with upper, lower, digit and symbol">
+                            <button type="button" class="btn pwd-gen-btn" id="btn-gen-password" title="Generate a strong random password">Generate</button>
+                        </div>
                     </div>
                     <div style="display: flex; align-items: center; gap: 10px; margin-top: 8px;">
                         <input type="checkbox" id="add-is-admin" style="width: 18px; height: 18px; cursor: pointer;">
@@ -174,6 +190,7 @@ window.inviteUser = () => {
                 </div>
             `,
             onRender: (content) => {
+                wirePasswordGenerator(content, 'add-password', 'btn-gen-password');
                 content.querySelector('#btn-create-user').onclick = async () => {
                     const username = content.querySelector('#add-username').value;
                     const password = content.querySelector('#add-password').value;
@@ -220,7 +237,10 @@ window.resetUserPassword = async (username) => {
             html: `
                 <div style="display: flex; flex-direction: column; gap: 16px;">
                     <p class="text-secondary" style="font-size: 13px; margin: 0;">Set a new password for <b>${escapeHtml(username)}</b>. The user will be required to change it on next login. Password must be at least 12 characters and contain uppercase, lowercase, digits and a special character.</p>
-                    <input type="password" id="reset-user-password" class="search-input" style="width: 100%;" placeholder="New password">
+                    <div class="pwd-field">
+                        <input type="password" id="reset-user-password" class="search-input" placeholder="New password">
+                        <button type="button" class="btn pwd-gen-btn" id="btn-gen-reset-password" title="Generate a strong random password">Generate</button>
+                    </div>
                     <div style="display: flex; gap: 12px; margin-top: 8px;">
                         <button class="btn btn-primary" id="btn-confirm-reset-password" style="flex: 1; height: 44px;">Reset Password</button>
                         <button class="btn" data-action="close-modal" style="flex: 1; height: 44px;">Cancel</button>
@@ -228,6 +248,7 @@ window.resetUserPassword = async (username) => {
                 </div>
             `,
             onRender: (content) => {
+                wirePasswordGenerator(content, 'reset-user-password', 'btn-gen-reset-password');
                 content.querySelector('#btn-confirm-reset-password').onclick = async () => {
                     const newPwd = content.querySelector('#reset-user-password').value;
                     if (!newPwd) {

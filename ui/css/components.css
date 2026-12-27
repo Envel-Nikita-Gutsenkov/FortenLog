@@ -117,6 +117,11 @@
 }
 .search-input:focus { border-color: var(--accent); background: var(--bg-primary); box-shadow: 0 0 0 3px var(--accent-light); }
 
+/* Password field with optional generator button */
+.pwd-field { display: flex; align-items: stretch; gap: 8px; }
+.pwd-field .search-input { flex: 1; min-width: 0; }
+.pwd-gen-btn { white-space: nowrap; padding: 8px 14px; border-radius: 8px; font-size: 12px; }
+
 /* Hide ugly native browser number input spin arrows */
 input[type=number]::-webkit-outer-spin-button,
 input[type=number]::-webkit-inner-spin-button {
