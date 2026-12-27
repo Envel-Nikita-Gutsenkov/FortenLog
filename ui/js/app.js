@@ -656,7 +656,7 @@ async function render() {
             }
             case 'dashboard_builder': {
                 const { renderDashboardBuilder } = await import('./views/dashboard_builder.js');
-                renderDashboardBuilder(container);
+                renderDashboardBuilder();
                 break;
             }
             case 'api_keys': {

@@ -57,14 +57,14 @@ impl IngestionPerformanceMetrics {
     pub fn try_reserve_queue_bytes(&self, bytes: usize) -> bool {
         let limit = self.max_queued_bytes;
         self.queued_bytes
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
                 cur.checked_add(bytes).filter(|next| *next <= limit)
             })
             .is_ok()
     }
 
     pub fn release_queue_bytes(&self, bytes: usize) {
-        let _ = self.queued_bytes.try_update(
+        let _ = self.queued_bytes.fetch_update(
             Ordering::AcqRel,
             Ordering::Acquire,
             |cur| Some(cur.saturating_sub(bytes)),

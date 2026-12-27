@@ -472,7 +472,8 @@ export async function configureWidgetModal({
     projectsList = [],
     defaultProjectId = '',
     widgets = [],
-    renderAllWidgets = async () => {}
+    renderAllWidgets = async () => {},
+    catalog = null
 }) {
     const hasWidgetData = widgetData !== null && widgetData !== undefined && typeof widgetData === 'object';
     const editing = editingIndex !== null && editingIndex !== undefined;
@@ -486,6 +487,7 @@ export async function configureWidgetModal({
     if (!draft) draft = createWidgetFromPreset('events_over_time', fallbackProject);
 
     let isLegacy = draft.engine === 'legacy';
+    const isCatalog = draft.engine === CATALOG_ENGINE;
     let selectorSeq = 0;
     let selectorTargets = {};
 
@@ -1083,28 +1085,169 @@ export async function configureWidgetModal({
         });
     }
 
+    function catalogMetricInfo() {
+        if (!catalog || !Array.isArray(catalog.metrics)) return null;
+        return catalog.metrics.find(m => m && m.id === draft.metricId) || null;
+    }
+
+    function renderCatalogEditor() {
+        const lang = getLang();
+        const info = catalogMetricInfo();
+        const allowed = allowedChartsForKind(draft.kind || (info && info.kind) || '');
+        const chartValue = allowed.includes(draft.chart) ? draft.chart : (allowed[0] || draft.chart || '');
+        if (chartValue) draft.chart = chartValue;
+        const infoHtml = info
+            ? `
+                <div class="wm-notice wm-catalog-info">
+                    <div>
+                        <strong>${escapeHtml(info.title || info.id)}</strong>
+                        ${info.description ? `<div>${escapeHtml(info.description)}</div>` : ''}
+                        ${info.formula ? `<div class="wm-hint">${escapeHtml(t('widget.formulaPrefix', { formula: info.formula }, lang))}</div>` : ''}
+                    </div>
+                </div>
+            `
+            : `<div class="wm-notice"><div>${escapeHtml(t('meta.catalogInfoMissing', {}, lang))}</div></div>`;
+
+        shell.innerHTML = `
+            <div class="modal-header">
+                <div>
+                    <h2>${escapeHtml(editing ? t('modal.editWidget', {}, lang) : t('modal.newWidget', {}, lang))}</h2>
+                    <p class="wm-subtitle">${escapeHtml(t('modal.catalogSubtitle', {}, lang))}</p>
+                </div>
+                <button class="wm-close" id="wm-close" type="button" aria-label="${escapeAttr(t('common.close', {}, lang))}">✕</button>
+            </div>
+            <div class="wm-body">
+                ${infoHtml}
+                <div class="wm-grid-2">
+                    <div class="wm-field">
+                        <label class="wm-label" for="wm-title">${escapeHtml(t('meta.title', {}, lang))}</label>
+                        <input class="search-input" id="wm-title" type="text" value="${escapeAttr(draft.title || '')}" placeholder="${escapeAttr(t('meta.titlePlaceholder', {}, lang))}">
+                    </div>
+                    <div class="wm-field">
+                        <label class="wm-label" for="wm-project">${escapeHtml(t('meta.project', {}, lang))}</label>
+                        <select class="search-input" id="wm-project">
+                            ${optionsHtml(projectsList.map(p => ({ id: p.id, name: p.name || p.id })), draft.projectId)}
+                        </select>
+                    </div>
+                </div>
+                <div class="wm-grid-2">
+                    <div class="wm-field">
+                        <label class="wm-label" for="wm-chart">${escapeHtml(t('meta.chart', {}, lang))}</label>
+                        <select class="search-input" id="wm-chart">
+                            ${allowed.map(c => `<option value="${escapeAttr(c)}"${c === chartValue ? ' selected' : ''}>${escapeHtml(chartLabel(c, lang))}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="wm-field">
+                        <label class="wm-label" for="wm-note">${escapeHtml(t('meta.note', {}, lang))}</label>
+                        <input class="search-input" id="wm-note" type="text" value="${escapeAttr(draft.note || '')}" placeholder="${escapeAttr(t('meta.notePlaceholder', {}, lang))}">
+                    </div>
+                </div>
+                <div class="wm-grid-2">
+                    <div class="wm-field">
+                        <label class="wm-label">${escapeHtml(t('meta.width', {}, lang))}</label>
+                        <select class="search-input" id="wm-width">
+                            <option value="1"${draft.widthSpan === '1' ? ' selected' : ''}>${escapeHtml(t('meta.width1', {}, lang))}</option>
+                            <option value="2"${draft.widthSpan === '2' ? ' selected' : ''}>${escapeHtml(t('meta.width2', {}, lang))}</option>
+                            <option value="3"${draft.widthSpan === '3' ? ' selected' : ''}>${escapeHtml(t('meta.width3', {}, lang))}</option>
+                            <option value="4"${draft.widthSpan === '4' ? ' selected' : ''}>${escapeHtml(t('meta.width4', {}, lang))}</option>
+                        </select>
+                    </div>
+                    <div class="wm-field">
+                        <label class="wm-label">${escapeHtml(t('meta.height', {}, lang))}</label>
+                        <select class="search-input" id="wm-height">
+                            <option value="small"${draft.heightSpan === 'small' ? ' selected' : ''}>${escapeHtml(t('meta.heightSmall', {}, lang))}</option>
+                            <option value="medium"${draft.heightSpan === 'medium' ? ' selected' : ''}>${escapeHtml(t('meta.heightMedium', {}, lang))}</option>
+                            <option value="large"${draft.heightSpan === 'large' ? ' selected' : ''}>${escapeHtml(t('meta.heightLarge', {}, lang))}</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="wm-grid-2">
+                    <div class="wm-field">
+                        <label class="wm-label" for="wm-xaxis">${escapeHtml(t('meta.xAxis', {}, lang))}</label>
+                        <input class="search-input" id="wm-xaxis" type="text" value="${escapeAttr(draft.xAxisLabel || '')}" placeholder="${escapeAttr(t('meta.optional', {}, lang))}">
+                    </div>
+                    <div class="wm-field">
+                        <label class="wm-label" for="wm-yaxis">${escapeHtml(t('meta.yAxis', {}, lang))}</label>
+                        <input class="search-input" id="wm-yaxis" type="text" value="${escapeAttr(draft.yAxisLabel || '')}" placeholder="${escapeAttr(t('meta.optional', {}, lang))}">
+                    </div>
+                </div>
+                <div class="wm-field">
+                    <label class="wm-label">${escapeHtml(t('meta.palette', {}, lang))}</label>
+                    <div class="wm-palettes" id="wm-palettes">
+                        ${PALETTES.map(p => {
+                            const pName = paletteLabel(p, lang);
+                            return `
+                            <button type="button" class="wm-palette${draft.colorPalette === p.id ? ' active' : ''}" data-palette="${escapeAttr(p.id)}" title="${escapeAttr(pName)}">
+                                <span class="wm-palette-swatches">
+                                    ${p.colors.slice(0, 4).map(c => `<i style="background:${escapeAttr(c)}"></i>`).join('')}
+                                </span>
+                                <span>${escapeHtml(pName)}</span>
+                            </button>`;
+                        }).join('')}
+                    </div>
+                </div>
+                <div class="wm-checks">
+                    <label class="wm-check"><input type="checkbox" id="wm-legend"${draft.showLegend ? ' checked' : ''}> ${escapeHtml(t('meta.showLegend', {}, lang))}</label>
+                    <label class="wm-check"><input type="checkbox" id="wm-grid"${draft.showGridlines ? ' checked' : ''}> ${escapeHtml(t('meta.showGridlines', {}, lang))}</label>
+                </div>
+                <div class="wm-error" id="wm-error" role="alert" style="display:none;"></div>
+            </div>
+            <div class="wm-footer">
+                <button class="btn" id="wm-cancel" type="button">${escapeHtml(t('common.cancel', {}, lang))}</button>
+                <button class="btn btn-primary" id="wm-save" type="button">${escapeHtml(editing ? t('modal.saveWidget', {}, lang) : t('modal.addWidget', {}, lang))}</button>
+            </div>
+        `;
+
+        shell.querySelector('#wm-title').oninput = (e) => { draft.title = e.target.value; };
+        shell.querySelector('#wm-project').onchange = (e) => { draft.projectId = e.target.value; };
+        shell.querySelector('#wm-chart').onchange = (e) => { draft.chart = e.target.value; };
+        shell.querySelector('#wm-note').oninput = (e) => { draft.note = e.target.value; };
+        shell.querySelector('#wm-width').onchange = (e) => { draft.widthSpan = e.target.value; };
+        shell.querySelector('#wm-height').onchange = (e) => { draft.heightSpan = e.target.value; };
+        shell.querySelector('#wm-xaxis').oninput = (e) => { draft.xAxisLabel = e.target.value; };
+        shell.querySelector('#wm-yaxis').oninput = (e) => { draft.yAxisLabel = e.target.value; };
+        shell.querySelector('#wm-legend').onchange = (e) => { draft.showLegend = e.target.checked; };
+        shell.querySelector('#wm-grid').onchange = (e) => { draft.showGridlines = e.target.checked; };
+
+        shell.querySelectorAll('.wm-palette').forEach(btn => {
+            btn.onclick = () => {
+                draft.colorPalette = btn.dataset.palette;
+                shell.querySelectorAll('.wm-palette').forEach(b => b.classList.toggle('active', b === btn));
+            };
+        });
+
+        shell.querySelector('#wm-close').onclick = closeModal;
+        shell.querySelector('#wm-cancel').onclick = closeModal;
+        shell.querySelector('#wm-save').onclick = saveWidget;
+    }
+
     function renderEditor() {
         if (isLegacy) {
             renderLegacyEditor();
             return;
         }
+        if (isCatalog) {
+            renderCatalogEditor();
+            return;
+        }
+        const lang = getLang();
         const type = getQuery().type;
         shell.innerHTML = `
             <div class="modal-header">
                 <div>
-                    <h2>${editing ? 'Edit Widget' : 'New Widget'}</h2>
-                    <p class="wm-subtitle">Describe what you want to see — the query is built visually.</p>
+                    <h2>${escapeHtml(editing ? t('modal.editWidget', {}, lang) : t('modal.newWidget', {}, lang))}</h2>
+                    <p class="wm-subtitle">${escapeHtml(t('modal.editorSubtitle', {}, lang))}</p>
                 </div>
-                <button class="wm-close" id="wm-close" type="button" aria-label="Close">✕</button>
+                <button class="wm-close" id="wm-close" type="button" aria-label="${escapeAttr(t('common.close', {}, lang))}">✕</button>
             </div>
             <div class="wm-body">
                 <div id="wm-meta-fields"></div>
                 <div class="wm-section">
-                    <div class="wm-section-title">Query</div>
+                    <div class="wm-section-title">${escapeHtml(t('modal.querySection', {}, lang))}</div>
                     <div class="wm-field">
-                        <label class="wm-label" for="wm-query-type">What should this widget calculate?</label>
+                        <label class="wm-label" for="wm-query-type">${escapeHtml(t('modal.queryTypeLabel', {}, lang))}</label>
                         <select class="search-input" id="wm-query-type">
-                            ${optionsHtml(localizedQueryTypes(getLang()), type)}
+                            ${optionsHtml(localizedQueryTypes(lang), type)}
                         </select>
                     </div>
                     <div id="wm-query-fields"></div>
@@ -1112,8 +1255,8 @@ export async function configureWidgetModal({
                 <div class="wm-error" id="wm-error" role="alert" style="display:none;"></div>
             </div>
             <div class="wm-footer">
-                <button class="btn" id="wm-cancel" type="button">Cancel</button>
-                <button class="btn btn-primary" id="wm-save" type="button">${editing ? 'Save Widget' : 'Add Widget'}</button>
+                <button class="btn" id="wm-cancel" type="button">${escapeHtml(t('common.cancel', {}, lang))}</button>
+                <button class="btn btn-primary" id="wm-save" type="button">${escapeHtml(editing ? t('modal.saveWidget', {}, lang) : t('modal.addWidget', {}, lang))}</button>
             </div>
         `;
         renderMetaFields();
@@ -1140,30 +1283,31 @@ export async function configureWidgetModal({
     }
 
     function renderLegacyEditor() {
+        const lang = getLang();
         const legacy = draft;
         const chartChoices = ['bar', 'line', 'pie', 'doughnut', 'polarArea', 'radar', 'kpi'];
         shell.innerHTML = `
             <div class="modal-header">
                 <div>
-                    <h2>Edit Classic Widget</h2>
-                    <p class="wm-subtitle">This widget uses the legacy query format. You can upgrade it to the modern metric engine.</p>
+                    <h2>${escapeHtml(t('legacy.title', {}, lang))}</h2>
+                    <p class="wm-subtitle">${escapeHtml(t('legacy.subtitle', {}, lang))}</p>
                 </div>
-                <button class="wm-close" id="wm-close" type="button" aria-label="Close">✕</button>
+                <button class="wm-close" id="wm-close" type="button" aria-label="${escapeAttr(t('common.close', {}, lang))}">✕</button>
             </div>
             <div class="wm-body">
                 <div class="wm-notice">
                     <div>
-                        <strong>Modern metric widgets</strong> support time ranges, funnels, retention, distributions and richer charts.
+                        <strong>${escapeHtml(t('legacy.noticeTitle', {}, lang))}</strong> ${escapeHtml(t('legacy.noticeText', {}, lang))}
                     </div>
-                    <button type="button" class="btn btn-sm btn-primary" id="wm-upgrade">Upgrade widget</button>
+                    <button type="button" class="btn btn-sm btn-primary" id="wm-upgrade">${escapeHtml(t('legacy.upgrade', {}, lang))}</button>
                 </div>
                 <div class="wm-grid-2">
                     <div class="wm-field">
-                        <label class="wm-label" for="wm-title">Widget title</label>
+                        <label class="wm-label" for="wm-title">${escapeHtml(t('meta.title', {}, lang))}</label>
                         <input class="search-input" id="wm-title" type="text" value="${escapeAttr(legacy.title || '')}">
                     </div>
                     <div class="wm-field">
-                        <label class="wm-label" for="wm-project">Project</label>
+                        <label class="wm-label" for="wm-project">${escapeHtml(t('meta.project', {}, lang))}</label>
                         <select class="search-input" id="wm-project">
                             ${optionsHtml(projectsList.map(p => ({ id: p.id, name: p.name || p.id })), legacy.projectId)}
                         </select>
@@ -1171,66 +1315,66 @@ export async function configureWidgetModal({
                 </div>
                 <div class="wm-grid-2">
                     <div class="wm-field">
-                        <label class="wm-label" for="wm-table">Data table</label>
+                        <label class="wm-label" for="wm-table">${escapeHtml(t('legacy.table', {}, lang))}</label>
                         <select class="search-input" id="wm-table">
-                            <option value="events"${legacy.table === 'events' ? ' selected' : ''}>Events</option>
-                            <option value="sessions"${legacy.table === 'sessions' ? ' selected' : ''}>Sessions</option>
+                            <option value="events"${legacy.table === 'events' ? ' selected' : ''}>${escapeHtml(t('legacy.events', {}, lang))}</option>
+                            <option value="sessions"${legacy.table === 'sessions' ? ' selected' : ''}>${escapeHtml(t('legacy.sessions', {}, lang))}</option>
                         </select>
                     </div>
                     <div class="wm-field">
-                        <label class="wm-label" for="wm-metric">Metric</label>
+                        <label class="wm-label" for="wm-metric">${escapeHtml(t('legacy.metric', {}, lang))}</label>
                         <select class="search-input" id="wm-metric">
-                            <option value="count"${legacy.metric === 'count' ? ' selected' : ''}>Event count</option>
-                            <option value="unique_users"${legacy.metric === 'unique_users' ? ' selected' : ''}>Unique users</option>
-                            <option value="errors"${legacy.metric === 'errors' ? ' selected' : ''}>Errors</option>
+                            <option value="count"${legacy.metric === 'count' ? ' selected' : ''}>${escapeHtml(t('legacy.eventCount', {}, lang))}</option>
+                            <option value="unique_users"${legacy.metric === 'unique_users' ? ' selected' : ''}>${escapeHtml(t('legacy.uniqueUsers', {}, lang))}</option>
+                            <option value="errors"${legacy.metric === 'errors' ? ' selected' : ''}>${escapeHtml(t('legacy.errors', {}, lang))}</option>
                         </select>
                     </div>
                 </div>
                 <div class="wm-grid-2">
                     <div class="wm-field">
-                        <label class="wm-label" for="wm-dimension">Dimension column</label>
+                        <label class="wm-label" for="wm-dimension">${escapeHtml(t('legacy.dimension', {}, lang))}</label>
                         <input class="search-input" id="wm-dimension" type="text" value="${escapeAttr(legacy.dimension || 'os')}">
                     </div>
                     <div class="wm-field">
-                        <label class="wm-label" for="wm-formula">Formula <span class="wm-hint">(A = aggregated value)</span></label>
-                        <input class="search-input" id="wm-formula" type="text" value="${escapeAttr(legacy.formula || '')}" placeholder="e.g. A * 100">
+                        <label class="wm-label" for="wm-formula">${escapeHtml(t('legacy.formula', {}, lang))} <span class="wm-hint">${escapeHtml(t('legacy.formulaHint', {}, lang))}</span></label>
+                        <input class="search-input" id="wm-formula" type="text" value="${escapeAttr(legacy.formula || '')}" placeholder="${escapeAttr(t('legacy.formulaPlaceholder', {}, lang))}">
                     </div>
                 </div>
                 <div class="wm-grid-2">
                     <div class="wm-field">
-                        <label class="wm-label" for="wm-legacy-chart">Chart type</label>
+                        <label class="wm-label" for="wm-legacy-chart">${escapeHtml(t('legacy.chartType', {}, lang))}</label>
                         <select class="search-input" id="wm-legacy-chart">
-                            ${optionsHtml(chartChoices.map(c => ({ id: c, name: chartLabel(c, getLang()) })), legacy.chartType)}
+                            ${optionsHtml(chartChoices.map(c => ({ id: c, name: chartLabel(c, lang) })), legacy.chartType)}
                         </select>
                     </div>
                     <div class="wm-field">
-                        <label class="wm-label">Color palette</label>
-                        <select class="search-input" id="wm-legacy-palette">${optionsHtml(PALETTES.map(p => ({ id: p.id, name: paletteLabel(p, getLang()) })), legacy.colorPalette)}</select>
+                        <label class="wm-label">${escapeHtml(t('legacy.palette', {}, lang))}</label>
+                        <select class="search-input" id="wm-legacy-palette">${optionsHtml(PALETTES.map(p => ({ id: p.id, name: paletteLabel(p, lang) })), legacy.colorPalette)}</select>
                     </div>
                 </div>
                 <div class="wm-grid-2">
                     <div class="wm-field">
-                        <label class="wm-label" for="wm-width">Width</label>
+                        <label class="wm-label" for="wm-width">${escapeHtml(t('legacy.width', {}, lang))}</label>
                         <select class="search-input" id="wm-width">
-                            ${optionsHtml([{ id: '1', name: '1 column' }, { id: '2', name: '2 columns' }, { id: '3', name: '3 columns' }, { id: '4', name: '4 columns' }], legacy.widthSpan)}
+                            ${optionsHtml([{ id: '1', name: t('legacy.columns1', {}, lang) }, { id: '2', name: t('legacy.columns2', {}, lang) }, { id: '3', name: t('legacy.columns3', {}, lang) }, { id: '4', name: t('legacy.columns4', {}, lang) }], legacy.widthSpan)}
                         </select>
                     </div>
                     <div class="wm-field">
-                        <label class="wm-label" for="wm-height">Height</label>
+                        <label class="wm-label" for="wm-height">${escapeHtml(t('legacy.height', {}, lang))}</label>
                         <select class="search-input" id="wm-height">
-                            ${optionsHtml([{ id: 'small', name: 'Small' }, { id: 'medium', name: 'Medium' }, { id: 'large', name: 'Large' }], legacy.heightSpan)}
+                            ${optionsHtml([{ id: 'small', name: t('meta.heightSmall', {}, lang) }, { id: 'medium', name: t('meta.heightMedium', {}, lang) }, { id: 'large', name: t('meta.heightLarge', {}, lang) }], legacy.heightSpan)}
                         </select>
                     </div>
                 </div>
                 <div class="wm-checks">
-                    <label class="wm-check"><input type="checkbox" id="wm-legend"${legacy.showLegend ? ' checked' : ''}> Show legend</label>
-                    <label class="wm-check"><input type="checkbox" id="wm-grid"${legacy.showGridlines ? ' checked' : ''}> Show gridlines</label>
+                    <label class="wm-check"><input type="checkbox" id="wm-legend"${legacy.showLegend ? ' checked' : ''}> ${escapeHtml(t('meta.showLegend', {}, lang))}</label>
+                    <label class="wm-check"><input type="checkbox" id="wm-grid"${legacy.showGridlines ? ' checked' : ''}> ${escapeHtml(t('meta.showGridlines', {}, lang))}</label>
                 </div>
                 <div class="wm-error" id="wm-error" role="alert" style="display:none;"></div>
             </div>
             <div class="wm-footer">
-                <button class="btn" id="wm-cancel" type="button">Cancel</button>
-                <button class="btn btn-primary" id="wm-save" type="button">Save Widget</button>
+                <button class="btn" id="wm-cancel" type="button">${escapeHtml(t('common.cancel', {}, lang))}</button>
+                <button class="btn btn-primary" id="wm-save" type="button">${escapeHtml(t('modal.saveWidget', {}, lang))}</button>
             </div>
         `;
 
@@ -1250,7 +1394,7 @@ export async function configureWidgetModal({
         shell.querySelector('#wm-upgrade').onclick = () => {
             const upgraded = upgradeLegacyWidget(legacy, fallbackProject);
             if (!upgraded) {
-                showError('Could not upgrade this widget automatically.');
+                showError(t('legacy.upgradeFailed'));
                 return;
             }
             draft = upgraded;
@@ -1274,16 +1418,28 @@ export async function configureWidgetModal({
         showError('');
         let finalWidget;
         if (isLegacy) {
-            if (!draft.title || !draft.title.trim()) { showError('Please enter a widget title.'); return; }
-            if (!draft.projectId) { showError('Please choose a target project.'); return; }
+            if (!draft.title || !draft.title.trim()) { showError(t('editor.enterTitle')); return; }
+            if (!draft.projectId) { showError(t('editor.chooseProject')); return; }
             finalWidget = normalizeWidget(draft, fallbackProject);
+        } else if (isCatalog) {
+            const candidate = normalizeWidget({ ...draft }, fallbackProject);
+            if (!candidate) {
+                showError(t('editor.unsupportedQuery'));
+                return;
+            }
+            const error = validateWidgetDraft(candidate);
+            if (error) {
+                showError(error);
+                return;
+            }
+            finalWidget = candidate;
         } else {
             const candidate = normalizeWidget({
                 ...draft,
                 metric: { ...draft.metric, query: getQuery() }
             }, fallbackProject);
             if (!candidate) {
-                showError('This query configuration is not supported.');
+                showError(t('editor.unsupportedQuery'));
                 return;
             }
             const error = validateWidgetDraft(candidate);
@@ -1294,7 +1450,7 @@ export async function configureWidgetModal({
             finalWidget = candidate;
         }
         if (!finalWidget) {
-            showError('Invalid widget configuration.');
+            showError(t('editor.invalidWidget'));
             return;
         }
         if (editing) widgets[editingIndex] = finalWidget;

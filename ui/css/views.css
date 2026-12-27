@@ -1164,3 +1164,28 @@ body.widget-resizing .builder-card { pointer-events: none; }
     .analytics-events-grid { grid-template-columns: 1fr; }
     .analytics-project-grid { grid-template-columns: 1fr; }
 }
+
+/* Dashboard builder filters and metrics catalog banners */
+.filter-bar { align-items: flex-end; }
+.filter-field { flex: 0 1 150px; min-width: 120px; }
+.filter-field .search-input { min-width: 120px; }
+input[type="date"].search-input { min-width: 130px; }
+
+.config-banner {
+    margin-bottom: 16px; padding: 12px 14px; border-radius: 10px;
+    font-size: 12.5px; line-height: 1.5;
+    border: 1px solid var(--border); background: var(--bg-sub); color: var(--text-primary);
+}
+.config-banner.config-error {
+    border-color: rgba(230, 57, 70, 0.35);
+    background: rgba(230, 57, 70, 0.10);
+}
+.config-banner.config-error strong { color: var(--error); }
+.config-banner.config-info { border-color: var(--accent); background: var(--accent-light); }
+
+.wm-catalog-info { display: flex; flex-direction: column; gap: 4px; }
+.wm-catalog-info .wm-hint { margin-top: 2px; }
+
+@media (max-width: 720px) {
+    .filter-field { flex: 1 1 140px; }
+}

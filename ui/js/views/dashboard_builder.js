@@ -2,6 +2,7 @@ import { api } from '../api.js';
 import { store } from '../store.js';
 import { escapeHtml, escapeAttr } from '../utils.js';
 import { buildWidgetDOM, destroyAllWidgetCharts } from './dashboard/WidgetDOM.js';
+import { setFormatLang } from './dashboard/formatters.js';
 import {
     configureWidgetModal,
     openPresetPicker,
@@ -11,6 +12,7 @@ import {
 import {
     WIDGET_PRESETS,
     DASHBOARD_TEMPLATES,
+    CATALOG_ENGINE,
     createWidgetFromPreset,
     createWidgetFromCatalogMetric,
     createTemplateWidgets,
@@ -35,12 +37,22 @@ if (!window.activeDashboardCharts) {
 
 const DEFAULT_STATUS_TIMEOUT = 4500;
 
-export async function renderDashboardBuilder() {
+export async function renderDashboardBuilder(preferredProjectId = '') {
     const container = document.getElementById('view-content');
     if (!container) return;
+    const preferred = typeof preferredProjectId === 'string' ? preferredProjectId : '';
+    try {
+        await renderBuilderView(container, preferred);
+    } catch (err) {
+        console.error('Failed to render dashboard builder', err);
+        container.innerHTML = `<div class="builder-empty"><div class="builder-empty-head"><h2>${escapeHtml(t('builder.projectsLoadFailedTitle'))}</h2><p>${escapeHtml((err && err.message) || t('builder.requestFailed'))}</p></div></div>`;
+    }
+}
 
+async function renderBuilderView(container, preferredProjectId = '') {
     initLang();
     syncDocumentLang();
+    setFormatLang(getLang());
 
     container.innerHTML = `
         <div class="view-header builder-header">
@@ -60,6 +72,8 @@ export async function renderDashboardBuilder() {
                     <label class="highlight-label" for="builder-dashboard">${t('builder.dashboard')}</label>
                     <select id="builder-dashboard" class="search-input builder-select"></select>
                 </div>
+            </div>
+            <div class="builder-toolbar-row filter-bar">
                 <div class="builder-control">
                     <label class="highlight-label" for="builder-range">${t('builder.range')}</label>
                     <select id="builder-range" class="search-input builder-select">
@@ -67,6 +81,7 @@ export async function renderDashboardBuilder() {
                         <option value="30d" selected>${t('builder.range30d')}</option>
                         <option value="90d">${t('builder.range90d')}</option>
                         <option value="all">${t('builder.rangeAll')}</option>
+                        <option value="custom">${t('builder.rangeCustom')}</option>
                     </select>
                 </div>
                 <div class="builder-control">
@@ -75,6 +90,26 @@ export async function renderDashboardBuilder() {
                         <option value="day" selected>${t('builder.day')}</option>
                         <option value="week">${t('builder.week')}</option>
                         <option value="month">${t('builder.month')}</option>
+                    </select>
+                </div>
+                <div class="builder-control filter-field">
+                    <label class="highlight-label" for="builder-from">${t('builder.from')}</label>
+                    <input id="builder-from" type="date" class="search-input builder-select">
+                </div>
+                <div class="builder-control filter-field">
+                    <label class="highlight-label" for="builder-to">${t('builder.to')}</label>
+                    <input id="builder-to" type="date" class="search-input builder-select">
+                </div>
+                <div class="builder-control filter-field">
+                    <label class="highlight-label" for="builder-version">${t('builder.version')}</label>
+                    <select id="builder-version" class="search-input builder-select">
+                        <option value="">${t('builder.allVersions')}</option>
+                    </select>
+                </div>
+                <div class="builder-control filter-field">
+                    <label class="highlight-label" for="builder-os">${t('builder.os')}</label>
+                    <select id="builder-os" class="search-input builder-select">
+                        <option value="">${t('builder.allOs')}</option>
                     </select>
                 </div>
                 <div class="builder-control">
@@ -88,6 +123,7 @@ export async function renderDashboardBuilder() {
             <div class="builder-toolbar-row builder-actions-row">
                 <button type="button" class="btn" id="builder-new-template">${t('builder.templates')}</button>
                 <button type="button" class="btn" id="builder-refresh">${t('builder.refresh')}</button>
+                <button type="button" class="btn" id="builder-metric-config">${t('builder.metricsSettings')}</button>
                 <div class="builder-actions-spacer"></div>
                 <button type="button" class="btn" id="builder-export-json">${t('builder.exportJson')}</button>
                 <button type="button" class="btn" id="builder-import-json">${t('builder.importJson')}</button>
@@ -98,6 +134,8 @@ export async function renderDashboardBuilder() {
             <div class="builder-status" id="builder-status" role="status" aria-live="polite"></div>
         </div>
 
+        <div id="builder-config-banner" class="config-banner" style="display:none;"></div>
+
         <div id="builder-grid" class="builder-grid"></div>
     `;
 
@@ -106,6 +144,11 @@ export async function renderDashboardBuilder() {
     const selectDashboard = container.querySelector('#builder-dashboard');
     const rangeSelect = container.querySelector('#builder-range');
     const granularitySelect = container.querySelector('#builder-granularity');
+    const fromInput = container.querySelector('#builder-from');
+    const toInput = container.querySelector('#builder-to');
+    const versionSelect = container.querySelector('#builder-version');
+    const osSelect = container.querySelector('#builder-os');
+    const bannerEl = container.querySelector('#builder-config-banner');
     const statusEl = container.querySelector('#builder-status');
     const btnDelete = container.querySelector('#builder-delete-dashboard');
 
@@ -118,8 +161,15 @@ export async function renderDashboardBuilder() {
     let currentDashboardName = '';
     let rangeKey = '30d';
     let granularity = 'day';
+    let fromDate = '';
+    let toDate = '';
+    let versionFilter = '';
+    let osFilter = '';
+    let catalogData = null;
+    let catalogError = '';
     let statusTimer = null;
     let renderToken = 0;
+    const catalogCache = new Map();
 
     const setStatus = (message, type = '') => {
         if (!statusEl) return;
@@ -165,18 +215,179 @@ export async function renderDashboardBuilder() {
         try { localStorage.removeItem(draftKey(projectId)); } catch (_) {}
     };
 
+    const filtersKey = (projectId) => `fortenlog_dashboard_filters_${projectId || 'default'}`;
+
+    const resetFilters = () => {
+        fromDate = '';
+        toDate = '';
+        versionFilter = '';
+        osFilter = '';
+        rangeKey = '30d';
+    };
+
+    const restoreFilters = (projectId) => {
+        resetFilters();
+        try {
+            const raw = localStorage.getItem(filtersKey(projectId));
+            if (!raw) return;
+            const parsed = JSON.parse(raw);
+            if (!parsed || typeof parsed !== 'object') return;
+            if (typeof parsed.from === 'string' && parsed.from) fromDate = parsed.from;
+            if (typeof parsed.to === 'string' && parsed.to) toDate = parsed.to;
+            if (typeof parsed.version === 'string') versionFilter = parsed.version;
+            if (typeof parsed.os === 'string') osFilter = parsed.os;
+            if (fromDate || toDate) rangeKey = 'custom';
+        } catch (_) {}
+    };
+
+    const saveFilters = () => {
+        if (!currentProjectId) return;
+        try {
+            localStorage.setItem(filtersKey(currentProjectId), JSON.stringify({
+                from: fromDate,
+                to: toDate,
+                version: versionFilter,
+                os: osFilter
+            }));
+        } catch (_) {}
+    };
+
+    const syncFilterInputs = () => {
+        if (fromInput) fromInput.value = fromDate || '';
+        if (toInput) toInput.value = toDate || '';
+        if (rangeSelect) rangeSelect.value = rangeKey;
+        if (versionSelect) versionSelect.value = versionFilter || '';
+        if (osSelect) osSelect.value = osFilter || '';
+    };
+
     const updateToolbar = () => {
         if (btnDelete) btnDelete.disabled = !currentDashboardId;
     };
 
     const getRange = () => {
-        const dates = computeDateRange(rangeKey);
-        const range = { granularity };
-        if (dates.from) {
-            range.from = dates.from;
-            range.to = dates.to;
+        const range = { granularity, lang: getLang(), filters: {} };
+        let from = fromDate;
+        let to = toDate;
+        if (!from && !to) {
+            const dates = computeDateRange(rangeKey);
+            if (dates.from) {
+                from = dates.from;
+                to = dates.to;
+            }
         }
+        if (from && to && from > to) {
+            const tmp = from;
+            from = to;
+            to = tmp;
+        }
+        if (from) range.from = from;
+        if (to) range.to = to;
+        if (versionFilter) range.filters.version = versionFilter;
+        if (osFilter) range.filters.os = osFilter;
         return range;
+    };
+
+    // -----------------------------------------------------------------------
+    // Metrics catalog and filters
+    // -----------------------------------------------------------------------
+
+    const renderConfigBanner = () => {
+        if (!bannerEl) return;
+        if (catalogError) {
+            bannerEl.className = 'config-banner config-error';
+            bannerEl.innerHTML = `<strong>${escapeHtml(t('builder.configLoadFailed'))}</strong> ${escapeHtml(catalogError)}`;
+            bannerEl.style.display = '';
+            return;
+        }
+        if (!catalogData) {
+            bannerEl.style.display = 'none';
+            bannerEl.textContent = '';
+            return;
+        }
+        if (catalogData.config_valid === false) {
+            bannerEl.className = 'config-banner config-error';
+            bannerEl.innerHTML = `<strong>${escapeHtml(t('builder.configInvalidTitle'))}</strong> ${escapeHtml(catalogData.config_error || t('builder.configInvalidText'))}`;
+            bannerEl.style.display = '';
+            return;
+        }
+        if (!Array.isArray(catalogData.metrics) || catalogData.metrics.length === 0) {
+            bannerEl.className = 'config-banner config-info';
+            bannerEl.textContent = t('builder.noConfigHint');
+            bannerEl.style.display = '';
+            return;
+        }
+        bannerEl.style.display = 'none';
+        bannerEl.textContent = '';
+    };
+
+    const applyCatalog = () => {
+        const versions = (catalogData && catalogData.filters && Array.isArray(catalogData.filters.versions))
+            ? catalogData.filters.versions
+            : [];
+        const osList = (catalogData && catalogData.filters && Array.isArray(catalogData.filters.os))
+            ? catalogData.filters.os
+            : [];
+
+        if (versionSelect) {
+            const current = versionFilter;
+            versionSelect.innerHTML = `<option value="">${escapeHtml(t('builder.allVersions'))}</option>` + versions.map(v =>
+                `<option value="${escapeAttr(v)}"${v === current ? ' selected' : ''}>${escapeHtml(v)}</option>`
+            ).join('');
+            if (current && !versions.includes(current)) versionFilter = '';
+            versionSelect.value = versionFilter || '';
+        }
+        if (osSelect) {
+            const current = osFilter;
+            osSelect.innerHTML = `<option value="">${escapeHtml(t('builder.allOs'))}</option>` + osList.map(o =>
+                `<option value="${escapeAttr(o)}"${o === current ? ' selected' : ''}>${escapeHtml(o)}</option>`
+            ).join('');
+            if (current && !osList.includes(current)) osFilter = '';
+            osSelect.value = osFilter || '';
+        }
+
+        const dataRange = catalogData && catalogData.data_range;
+        if (fromInput) {
+            if (dataRange && dataRange.min) fromInput.min = dataRange.min; else fromInput.removeAttribute('min');
+            if (dataRange && dataRange.max) fromInput.max = dataRange.max; else fromInput.removeAttribute('max');
+        }
+        if (toInput) {
+            if (dataRange && dataRange.min) toInput.min = dataRange.min; else toInput.removeAttribute('min');
+            if (dataRange && dataRange.max) toInput.max = dataRange.max; else toInput.removeAttribute('max');
+        }
+        renderConfigBanner();
+    };
+
+    const loadCatalog = async (force = false) => {
+        if (!currentProjectId) {
+            catalogData = null;
+            catalogError = '';
+            applyCatalog();
+            return null;
+        }
+        const projectIdAtStart = currentProjectId;
+        const lang = getLang();
+        const key = `${projectIdAtStart}|${lang}`;
+        if (!force && catalogCache.has(key)) {
+            catalogData = catalogCache.get(key);
+            catalogError = '';
+            applyCatalog();
+            return catalogData;
+        }
+        const res = await api(`/api/dashboard/metrics/catalog?project_id=${encodeURIComponent(projectIdAtStart)}&lang=${encodeURIComponent(lang)}`);
+        if (currentProjectId !== projectIdAtStart) return null;
+        if (res.status !== 200) {
+            catalogData = null;
+            catalogError = res.error || t('builder.requestFailed');
+            applyCatalog();
+            return null;
+        }
+        catalogData = res.data && typeof res.data === 'object'
+            ? res.data
+            : { metrics: [] };
+        catalogCache.set(key, catalogData);
+        catalogError = '';
+        applyCatalog();
+        return catalogData;
     };
 
     const previewMarkup = (preview) => `
@@ -213,7 +424,10 @@ export async function renderDashboardBuilder() {
     const duplicateWidget = async (index) => {
         if (index < 0 || index >= widgets.length) return;
         const copy = JSON.parse(JSON.stringify(widgets[index]));
-        copy.title = `${(copy.title || 'Widget').replace(/ \(copy\)$/, '')} (copy)`;
+        const baseTitle = copy.title || t('common.untitled');
+        const suffix = `(${t('builder.copyLabel')})`;
+        const stripped = baseTitle.replace(/\s*\((?:copy|\u041a\u043e\u043f\u0438\u044f)\)\s*$/i, '');
+        copy.title = `${stripped} ${suffix}`;
         widgets.splice(index + 1, 0, copy);
         await renderAllWidgets();
         setStatus(t('builder.statusWidgetDuplicated'), 'success');
@@ -227,7 +441,8 @@ export async function renderDashboardBuilder() {
             projectsList,
             defaultProjectId: currentProjectId,
             widgets,
-            renderAllWidgets
+            renderAllWidgets,
+            catalog: catalogData
         });
     };
 
@@ -590,6 +805,19 @@ export async function renderDashboardBuilder() {
     // Render and data loading
     // -----------------------------------------------------------------------
 
+    const isKpiWidget = (w) => {
+        if (!w) return false;
+        if (w.engine === CATALOG_ENGINE) {
+            if (w.kind === 'kpi' || w.chart === 'kpi') return true;
+            const metric = catalogData && Array.isArray(catalogData.metrics)
+                ? catalogData.metrics.find(m => m && m.id === w.metricId)
+                : null;
+            return Boolean(metric && (metric.kind === 'kpi' || metric.chart === 'kpi'));
+        }
+        if (w.engine === 'legacy') return w.chartType === 'kpi';
+        return Boolean(w.metric && (w.metric.kind === 'kpi' || w.metric.chart === 'kpi'));
+    };
+
     const renderAllWidgets = async () => {
         if (!grid) return;
         saveState();
@@ -616,7 +844,12 @@ export async function renderDashboardBuilder() {
             getRange
         };
 
-        await Promise.all(widgets.map((w, idx) => buildWidgetDOM({ w, idx, grid, callbacks })));
+        const order = widgets.map((_, index) => index).sort((a, b) => {
+            const ka = isKpiWidget(widgets[a]) ? 0 : 1;
+            const kb = isKpiWidget(widgets[b]) ? 0 : 1;
+            return ka - kb || a - b;
+        });
+        await Promise.all(order.map(idx => buildWidgetDOM({ w: widgets[idx], idx, grid, callbacks })));
         if (token !== renderToken) return;
     };
 
@@ -624,6 +857,9 @@ export async function renderDashboardBuilder() {
         let raw = config;
         if (typeof raw === 'string') {
             try { raw = JSON.parse(raw); } catch (_) { raw = []; }
+        }
+        if (raw && !Array.isArray(raw) && typeof raw === 'object' && Array.isArray(raw.widgets)) {
+            raw = raw.widgets;
         }
         if (!Array.isArray(raw)) return [];
         return raw.map(item => normalizeWidget(item, currentProjectId)).filter(Boolean);
@@ -682,12 +918,18 @@ export async function renderDashboardBuilder() {
         currentDashboardName = '';
         widgets = [];
         dashboardsList = [];
+        catalogData = null;
+        catalogError = '';
         if (selectProject) selectProject.value = projectId || '';
+        restoreFilters(currentProjectId);
+        syncFilterInputs();
         if (!currentProjectId) {
+            renderConfigBanner();
             grid.innerHTML = `<div class="builder-empty"><div class="builder-empty-head"><h2>${t('builder.noProjectSelectedTitle')}</h2><p>${t('builder.noProjectSelectedText')}</p></div></div>`;
             return;
         }
         grid.innerHTML = `<div class="builder-loading"><span class="spinner"></span><span>${t('builder.loadingDashboards')}</span></div>`;
+        await loadCatalog();
         await refreshDashboards();
         await renderAllWidgets();
     };
@@ -696,13 +938,16 @@ export async function renderDashboardBuilder() {
     // Widget add flow
     // -----------------------------------------------------------------------
 
-    const addWidget = () => {
+    const addWidget = async () => {
         if (!currentProjectId) {
             setStatus(t('builder.statusChooseProject'), 'error');
             return;
         }
+        if (!catalogData) await loadCatalog();
+        const catalog = catalogData || { metrics: [] };
         openPresetPicker({
             projectId: currentProjectId,
+            catalog,
             onUsePreset: async (presetId) => {
                 const widget = createWidgetFromPreset(presetId, currentProjectId);
                 if (!widget) return;
@@ -720,7 +965,8 @@ export async function renderDashboardBuilder() {
                     projectsList,
                     defaultProjectId: currentProjectId,
                     widgets,
-                    renderAllWidgets
+                    renderAllWidgets,
+                    catalog
                 });
             },
             onUseCatalogMetric: async (metric) => {
@@ -740,7 +986,8 @@ export async function renderDashboardBuilder() {
                     projectsList,
                     defaultProjectId: currentProjectId,
                     widgets,
-                    renderAllWidgets
+                    renderAllWidgets,
+                    catalog
                 });
             },
             onBlank: async () => {
@@ -750,15 +997,12 @@ export async function renderDashboardBuilder() {
                     projectsList,
                     defaultProjectId: currentProjectId,
                     widgets,
-                    renderAllWidgets
+                    renderAllWidgets,
+                    catalog
                 });
             }
         });
     };
-
-    // -----------------------------------------------------------------------
-    // Toolbar bindings
-    // -----------------------------------------------------------------------
 
     selectProject.onchange = async () => {
         await loadProject(selectProject.value);
@@ -779,10 +1023,150 @@ export async function renderDashboardBuilder() {
         await renderAllWidgets();
     };
 
+    const openMetricConfigModal = async () => {
+        if (!currentProjectId) {
+            setStatus(t('builder.statusChooseProject'), 'error');
+            return;
+        }
+        const projectId = currentProjectId;
+        const content = openModal(`
+            <div class="wm-shell">
+                <div class="modal-header">
+                    <div>
+                        <h2>${escapeHtml(t('builder.configModalTitle'))}</h2>
+                        <p class="wm-subtitle">${escapeHtml(t('builder.configModalSubtitle'))}</p>
+                    </div>
+                    <button class="wm-close" id="mc-close" type="button" aria-label="${escapeAttr(t('common.close'))}">✕</button>
+                </div>
+                <div class="wm-body">
+                    <div class="wm-field">
+                        <label class="wm-label" for="mc-textarea">JSON</label>
+                        <textarea class="search-input wm-json-textarea" id="mc-textarea" spellcheck="false" placeholder="${escapeAttr(t('builder.configPlaceholder'))}"></textarea>
+                    </div>
+                    <div class="wm-hint" id="mc-status"></div>
+                    <div class="wm-error" id="mc-error" role="alert" style="display:none;"></div>
+                </div>
+                <div class="wm-footer">
+                    <button class="btn" id="mc-load" type="button">${escapeHtml(t('builder.configLoad'))}</button>
+                    <button class="btn" id="mc-cancel" type="button">${escapeHtml(t('common.close'))}</button>
+                    <button class="btn btn-primary" id="mc-save" type="button">${escapeHtml(t('common.save'))}</button>
+                </div>
+            </div>
+        `, true);
+        if (!content) return;
+        const textarea = content.querySelector('#mc-textarea');
+        const errorEl = content.querySelector('#mc-error');
+        const statusLine = content.querySelector('#mc-status');
+        const showError = (msg) => {
+            errorEl.textContent = msg || '';
+            errorEl.style.display = msg ? '' : 'none';
+        };
+        const showStatus = (msg) => {
+            statusLine.textContent = msg || '';
+        };
+        const loadConfig = async () => {
+            showError('');
+            showStatus('');
+            const res = await api(`/api/dashboard/metrics/config?project_id=${encodeURIComponent(projectId)}`);
+            if (res.status !== 200) {
+                showError(`${t('builder.configLoadFailed')}${res.error ? `: ${res.error}` : ` (${res.status})`}`);
+                return;
+            }
+            const data = res.data || {};
+            textarea.value = JSON.stringify(data.config !== undefined ? data.config : {}, null, 2);
+            if (data.valid === false) {
+                showError(data.error || t('builder.configStatusInvalid'));
+                return;
+            }
+            const count = data.config && Array.isArray(data.config.metrics) ? data.config.metrics.length : 0;
+            showStatus(`${t('builder.configStatusValid')} · ${t('builder.configMetricsCount', { count })}`);
+        };
+        content.querySelector('#mc-close').onclick = closeModal;
+        content.querySelector('#mc-cancel').onclick = closeModal;
+        content.querySelector('#mc-load').onclick = () => loadConfig();
+        content.querySelector('#mc-save').onclick = async () => {
+            showError('');
+            showStatus('');
+            let parsed;
+            try {
+                parsed = JSON.parse(textarea.value);
+            } catch (e) {
+                showError(t('builder.errorInvalidJson', { error: e.message }));
+                return;
+            }
+            const res = await api('/api/dashboard/metrics/config', {
+                method: 'POST',
+                body: JSON.stringify({ project_id: projectId, config: parsed })
+            });
+            if (res.status !== 200) {
+                showError(`${t('builder.configSaveFailed')}${res.error ? `: ${res.error}` : ` (${res.status})`}`);
+                return;
+            }
+            const data = res.data || {};
+            if (data.success !== true) {
+                showError(data.error || t('builder.configSaveFailed'));
+                return;
+            }
+            showStatus(`${t('builder.configSaved')} · ${t('builder.configMetricsCount', { count: data.metrics || 0 })}`);
+            catalogCache.clear();
+            await loadCatalog(true);
+            await renderAllWidgets();
+            setStatus(t('builder.configSaved'), 'success');
+        };
+        await loadConfig();
+    };
+
     rangeSelect.onchange = async () => {
         rangeKey = rangeSelect.value;
+        if (rangeKey !== 'custom') {
+            fromDate = '';
+            toDate = '';
+            if (fromInput) fromInput.value = '';
+            if (toInput) toInput.value = '';
+        }
+        saveFilters();
         await renderAllWidgets();
         setStatus(t('builder.statusRangeUpdated'));
+    };
+
+    if (fromInput) fromInput.onchange = async () => {
+        fromDate = fromInput.value || '';
+        toDate = toInput ? toInput.value : toDate;
+        if (fromDate || toDate) {
+            rangeKey = 'custom';
+        } else if (rangeKey === 'custom') {
+            rangeKey = '30d';
+        }
+        if (rangeSelect) rangeSelect.value = rangeKey;
+        saveFilters();
+        await renderAllWidgets();
+        setStatus(t('builder.statusFiltersUpdated'));
+    };
+    if (toInput) toInput.onchange = async () => {
+        toDate = toInput.value || '';
+        fromDate = fromInput ? fromInput.value : fromDate;
+        if (fromDate || toDate) {
+            rangeKey = 'custom';
+        } else if (rangeKey === 'custom') {
+            rangeKey = '30d';
+        }
+        if (rangeSelect) rangeSelect.value = rangeKey;
+        saveFilters();
+        await renderAllWidgets();
+        setStatus(t('builder.statusFiltersUpdated'));
+    };
+
+    if (versionSelect) versionSelect.onchange = async () => {
+        versionFilter = versionSelect.value || '';
+        saveFilters();
+        await renderAllWidgets();
+        setStatus(t('builder.statusFiltersUpdated'));
+    };
+    if (osSelect) osSelect.onchange = async () => {
+        osFilter = osSelect.value || '';
+        saveFilters();
+        await renderAllWidgets();
+        setStatus(t('builder.statusFiltersUpdated'));
     };
 
     granularitySelect.onchange = async () => {
@@ -794,17 +1178,21 @@ export async function renderDashboardBuilder() {
     const langSelect = container.querySelector('#builder-lang');
     if (langSelect) {
         langSelect.onchange = async () => {
+            const keepProject = currentProjectId;
             setLang(langSelect.value);
+            setFormatLang(getLang());
             syncDocumentLang();
-            await renderDashboardBuilder();
+            await renderDashboardBuilder(keepProject);
         };
     }
 
     container.querySelector('#builder-refresh').onclick = async () => {
+        await loadCatalog(true);
         await renderAllWidgets();
         setStatus(t('builder.statusDataRefreshed'));
     };
     container.querySelector('#builder-new-template').onclick = () => openTemplatePicker();
+    container.querySelector('#builder-metric-config').onclick = () => openMetricConfigModal();
     container.querySelector('#builder-add-widget').onclick = () => addWidget();
     container.querySelector('#builder-save-dashboard').onclick = () => {
         if (!currentProjectId) {
@@ -854,8 +1242,9 @@ export async function renderDashboardBuilder() {
         grid.innerHTML = `<div class="builder-empty"><div class="builder-empty-head"><h2>${t('builder.noProjectsTitle')}</h2><p>${t('builder.noProjectsText')}</p></div></div>`;
         return;
     }
-    const preferred = store.currentProjectId && projectsList.some(p => p.id === store.currentProjectId)
-        ? store.currentProjectId
+    const preferredCandidate = preferredProjectId || store.currentProjectId;
+    const preferred = preferredCandidate && projectsList.some(p => p.id === preferredCandidate)
+        ? preferredCandidate
         : projectsList[0].id;
     await loadProject(preferred);
 }
