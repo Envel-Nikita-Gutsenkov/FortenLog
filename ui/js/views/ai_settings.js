@@ -133,20 +133,20 @@ function settingsHtml() {
             <section class="ai-settings-card">
                 <h2 class="ai-settings-section-title">Limits &amp; behaviour</h2>
                 <div class="ai-settings-row">
-                    ${field('Context token limit', `<input type="number" id="ai-context-token-limit" class="form-input" min="100" max="2000000" value="${escapeAttr(Number(cfg.context_token_limit) || 0)}">`, 'Conversation context budget before auto-compaction')}
-                    ${field('Auto-compact threshold (%)', `<input type="number" id="ai-compact-threshold" class="form-input" min="10" max="100" value="${escapeAttr(Number(cfg.compact_threshold_percent) || 0)}">`, 'Compact when context usage reaches this share')}
+                    ${field('Context token limit', `<input type="number" id="ai-context-token-limit" class="form-input" min="2000" max="2000000" value="${escapeAttr(Number(cfg.context_token_limit) || 0)}">`, 'Conversation context budget before auto-compaction (2000–2000000)')}
+                    ${field('Auto-compact threshold (%)', `<input type="number" id="ai-compact-threshold" class="form-input" min="40" max="95" value="${escapeAttr(Number(cfg.compact_threshold_percent) || 0)}">`, 'Compact when context usage reaches this share (40–95)')}
                 </div>
                 <div class="ai-settings-row">
-                    ${field('Monthly token limit', `<input type="number" id="ai-monthly-token-limit" class="form-input" min="0" max="100000000000" value="${escapeAttr(Number(cfg.monthly_token_limit) || 0)}">`, '0 = unlimited. Requests are rejected once reached.')}
-                    ${field('Max output tokens', `<input type="number" id="ai-max-output-tokens" class="form-input" min="1" max="200000" value="${escapeAttr(Number(cfg.max_output_tokens) || 0)}">`, 'Upper bound for a single model response')}
+                    ${field('Monthly token limit', `<input type="number" id="ai-monthly-token-limit" class="form-input" min="0" max="10000000000" value="${escapeAttr(Number(cfg.monthly_token_limit) || 0)}">`, '0 = unlimited. Requests are rejected once reached.')}
+                    ${field('Max output tokens', `<input type="number" id="ai-max-output-tokens" class="form-input" min="64" max="32768" value="${escapeAttr(Number(cfg.max_output_tokens) || 0)}">`, 'Upper bound for a single model response (64–32768)')}
                 </div>
                 <div class="ai-settings-row">
-                    ${field('Chat history TTL (hours)', `<input type="number" id="ai-history-ttl" class="form-input" min="1" max="8760" value="${escapeAttr(Number(cfg.history_ttl_hours) || 0)}">`, 'Messages older than this are hidden from chats')}
-                    ${field('Rollback window (minutes)', `<input type="number" id="ai-rollback-window" class="form-input" min="1" max="10080" value="${escapeAttr(Number(cfg.rollback_window_minutes) || 0)}">`, 'How long accepted dashboard changes can be reverted')}
+                    ${field('Chat history TTL (hours)', `<input type="number" id="ai-history-ttl" class="form-input" min="0" max="8760" value="${escapeAttr(Number(cfg.history_ttl_hours) || 0)}">`, 'Messages older than this are hidden from chats; 0 disables expiry')}
+                    ${field('Rollback window (minutes)', `<input type="number" id="ai-rollback-window" class="form-input" min="1" max="525600" value="${escapeAttr(Number(cfg.rollback_window_minutes) || 0)}">`, 'How long accepted dashboard changes can be reverted')}
                 </div>
                 <div class="ai-settings-row">
-                    ${field('Max tool rounds', `<input type="number" id="ai-max-tool-rounds" class="form-input" min="1" max="32" value="${escapeAttr(Number(cfg.max_tool_rounds) || 0)}">`, 'Tool-call iterations per user message')}
-                    ${field('Max history messages', `<input type="number" id="ai-max-history-messages" class="form-input" min="2" max="1000" value="${escapeAttr(Number(cfg.max_history_messages) || 0)}">`, 'Newest messages kept in each model request')}
+                    ${field('Max tool rounds', `<input type="number" id="ai-max-tool-rounds" class="form-input" min="1" max="20" value="${escapeAttr(Number(cfg.max_tool_rounds) || 0)}">`, 'Tool-call iterations per user message (1–20)')}
+                    ${field('Max history messages', `<input type="number" id="ai-max-history-messages" class="form-input" min="4" max="500" value="${escapeAttr(Number(cfg.max_history_messages) || 0)}">`, 'Newest messages kept in each model request (4–500)')}
                 </div>
                 <div class="ai-settings-row">
                     ${field('Request timeout (seconds)', `<input type="number" id="ai-timeout-sec" class="form-input" min="5" max="3600" value="${escapeAttr(Number(cfg.timeout_sec) || 0)}">`)}

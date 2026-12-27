@@ -486,7 +486,7 @@ async fn compact_history(
     )
     .await;
 
-    match result {
+    let new_summary = match result {
         Ok(resp) => {
             record_usage_async(
                 db,
@@ -499,38 +499,12 @@ async fn compact_history(
                 None,
             )
             .await;
-            let new_summary = context::truncate_chars(resp.content.trim(), MAX_SUMMARY_CHARS);
-            if new_summary.trim().is_empty() {
-                return Err(AgentError::Provider(
-                    "history compaction returned an empty summary".to_string(),
-                ));
+            let trimmed = resp.content.trim();
+            if trimmed.is_empty() {
+                heuristic_summary(old_summary_opt(summary.as_deref()), &to_compact)
+            } else {
+                context::truncate_chars(trimmed, MAX_SUMMARY_CHARS)
             }
-            let ids: Vec<String> = to_compact.iter().map(|m| m.id.clone()).collect();
-            let dbc = Arc::clone(db);
-            let chat_id_owned = chat_id.to_string();
-            let summary_owned = new_summary.clone();
-            tokio::task::spawn_blocking(move || -> Result<(), String> {
-                let conn = dbc.get_system_conn().map_err(|e| format!("database error: {}", e))?;
-                conn.execute(
-                    "UPDATE ai_chats SET summary = ?1, updated_at = ?2 WHERE id = ?3",
-                    params![summary_owned, super::tools::now_iso(), chat_id_owned],
-                )
-                .map_err(|e| format!("failed to save summary: {}", e))?;
-                for id in ids {
-                    let _ = conn.execute(
-                        "UPDATE ai_messages SET is_compacted = 1 WHERE id = ?1",
-                        [&id],
-                    );
-                }
-                Ok(())
-            })
-            .await
-            .map_err(|e| AgentError::Internal(format!("compaction task failed: {}", e)))?
-            .map_err(AgentError::Internal)?;
-
-            *summary = Some(new_summary);
-            history.drain(..compact_count);
-            Ok(true)
         }
         Err(err) => {
             let sanitized = provider::sanitize_secret(&err, api_key);
@@ -542,15 +516,89 @@ async fn compact_history(
                 Usage::default(),
                 "compact",
                 false,
-                Some(sanitized.clone()),
+                Some(sanitized),
             )
             .await;
-            Err(AgentError::Provider(format!(
-                "failed to compact conversation history: {}",
-                sanitized
-            )))
+            // Fall back to a deterministic local summary so a provider hiccup
+            // does not brick the conversation.
+            heuristic_summary(old_summary_opt(summary.as_deref()), &to_compact)
         }
+    };
+    let new_summary = new_summary.trim().to_string();
+    if new_summary.is_empty() {
+        return Err(AgentError::Provider(
+            "history compaction produced an empty summary".to_string(),
+        ));
     }
+
+    let ids: Vec<String> = to_compact.iter().map(|m| m.id.clone()).collect();
+    let dbc = Arc::clone(db);
+    let chat_id_owned = chat_id.to_string();
+    let summary_owned = new_summary.clone();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let conn = dbc.get_system_conn().map_err(|e| format!("database error: {}", e))?;
+        conn.execute(
+            "UPDATE ai_chats SET summary = ?1, updated_at = ?2 WHERE id = ?3",
+            params![summary_owned, super::tools::now_iso(), chat_id_owned],
+        )
+        .map_err(|e| format!("failed to save summary: {}", e))?;
+        for id in ids {
+            let _ = conn.execute(
+                "UPDATE ai_messages SET is_compacted = 1 WHERE id = ?1",
+                [&id],
+            );
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| AgentError::Internal(format!("compaction task failed: {}", e)))?
+    .map_err(AgentError::Internal)?;
+
+    *summary = Some(new_summary);
+    history.drain(..compact_count);
+    Ok(true)
+}
+
+fn old_summary_opt(summary: Option<&str>) -> Option<&str> {
+    summary.map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// Deterministic fallback summary used when the compaction model call fails or
+/// returns an empty answer. Keeps the most recent compacted turns verbatim-ish.
+fn heuristic_summary(existing: Option<&str>, compacted: &[StoredMessage]) -> String {
+    let mut out = String::new();
+    if let Some(prev) = existing {
+        out.push_str("Earlier summary:\n");
+        out.push_str(&context::truncate_chars(prev, 1500));
+        out.push_str("\n\n");
+    }
+    out.push_str("Compacted conversation excerpt:\n");
+    let mut lines: Vec<String> = Vec::new();
+    for m in compacted.iter().rev().take(30).collect::<Vec<_>>().into_iter().rev() {
+        let body = match m.role.as_str() {
+            "user" => strip_runtime_context(&m.content),
+            "assistant" => {
+                let mut text = m.content.clone();
+                if let Some(calls) = m.tool_calls_json.as_deref().and_then(parse_tool_calls) {
+                    for c in calls {
+                        text.push_str(&format!(" [tool {}]", c.name));
+                    }
+                }
+                text
+            }
+            "tool" => format!(
+                "tool result [{}]: {}",
+                m.name.clone().unwrap_or_default(),
+                m.content
+            ),
+            _ => m.content.clone(),
+        };
+        let flat = body.split_whitespace().collect::<Vec<_>>().join(" ");
+        let line = format!("- {}: {}", m.role, flat);
+        lines.push(context::truncate_chars(&line, 280));
+    }
+    out.push_str(&lines.join("\n"));
+    context::truncate_chars(&out, MAX_SUMMARY_CHARS)
 }
 
 /// Last-resort in-memory shrinking when a single turn still exceeds the context
@@ -980,33 +1028,7 @@ pub async fn send_message(db: Arc<DbManager>, req: SendRequest) -> Result<Value,
     let since = user_created_at.clone();
     let proposals_list = tokio::task::spawn_blocking(move || -> Result<Vec<Value>, String> {
         let conn = db_d.get_system_conn().map_err(|e| format!("database error: {}", e))?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, kind, dashboard_id, dashboard_name, project_id, before_json, after_json, change_summary, status, created_at, expires_at
-                 FROM ai_proposals
-                 WHERE chat_id = ?1 AND username = ?2 AND created_at >= ?3
-                 ORDER BY created_at ASC, rowid ASC",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(params![chat_id_d, username_d, since], |row| {
-                Ok(json!({
-                    "id": row.get::<_, String>(0)?,
-                    "kind": row.get::<_, String>(1)?,
-                    "dashboard_id": row.get::<_, Option<String>>(2)?,
-                    "dashboard_name": row.get::<_, Option<String>>(3)?,
-                    "project_id": row.get::<_, Option<String>>(4)?,
-                    "before": row.get::<_, Option<String>>(5)?.and_then(|s| serde_json::from_str::<Value>(&s).ok()),
-                    "after": row.get::<_, Option<String>>(6)?.and_then(|s| serde_json::from_str::<Value>(&s).ok()),
-                    "change_summary": row.get::<_, Option<String>>(7)?,
-                    "status": row.get::<_, String>(8)?,
-                    "created_at": row.get::<_, String>(9)?,
-                    "expires_at": row.get::<_, Option<String>>(10)?,
-                    "rollback_available": false,
-                }))
-            })
-            .map_err(|e| e.to_string())?;
-        Ok(rows.filter_map(|r| r.ok()).collect())
+        proposals::list_proposals_since(&conn, &username_d, &chat_id_d, &since)
     })
     .await
     .map_err(|e| AgentError::Internal(format!("database task failed: {}", e)))?
@@ -1046,9 +1068,18 @@ pub fn clear_chat(conn: &Connection, username: &str, chat_id: &str) -> Result<bo
     }
     conn.execute("DELETE FROM ai_messages WHERE chat_id = ?1", params![chat_id])
         .map_err(|e| e.to_string())?;
+    let now = super::tools::now_iso();
     conn.execute(
         "UPDATE ai_chats SET summary = NULL, updated_at = ?1 WHERE id = ?2",
-        params![super::tools::now_iso(), chat_id],
+        params![now, chat_id],
+    )
+    .map_err(|e| e.to_string())?;
+    // Pending dashboard proposals belong to the cleared conversation; expire
+    // them so they cannot be accepted later out of context. Accepted/reverted
+    // proposals stay as change history.
+    conn.execute(
+        "UPDATE ai_proposals SET status = 'rejected', rejected_at = ?1 WHERE chat_id = ?2 AND status = 'pending'",
+        params![now, chat_id],
     )
     .map_err(|e| e.to_string())?;
     Ok(true)
@@ -1200,4 +1231,45 @@ pub fn pending_proposals_for_chat(
     chat_id: &str,
 ) -> Result<Vec<Value>, String> {
     proposals::list_proposals(conn, username, Some("pending"), Some(chat_id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stored(role: &str, content: &str, calls: Option<&str>) -> StoredMessage {
+        StoredMessage {
+            id: "m".to_string(),
+            role: role.to_string(),
+            content: content.to_string(),
+            tool_calls_json: calls.map(str::to_string),
+            tool_call_id: None,
+            name: if role == "tool" { Some("run_metric".to_string()) } else { None },
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+        }
+    }
+
+    #[test]
+    fn heuristic_summary_strips_context_and_mentions_tools() {
+        let compacted = vec![
+            stored(
+                "user",
+                "<runtime_context>volatile-secret</runtime_context>\n\nCheck issue 42",
+                None,
+            ),
+            stored(
+                "assistant",
+                "Looking it up",
+                Some("[{\"id\":\"c1\",\"name\":\"get_issue\",\"arguments\":{}}]"),
+            ),
+            stored("tool", "{\"title\":\"Crash\"}", None),
+        ];
+        let summary = heuristic_summary(Some("earlier"), &compacted);
+        assert!(summary.contains("Earlier summary"));
+        assert!(summary.contains("Check issue 42"));
+        assert!(summary.contains("[tool get_issue]"));
+        assert!(summary.contains("tool result [run_metric]"));
+        assert!(!summary.contains("volatile-secret"));
+        assert!(summary.chars().count() <= MAX_SUMMARY_CHARS);
+    }
 }

@@ -397,15 +397,32 @@ pub fn build_anthropic_body(
             converted.insert(0, ("user".to_string(), vec![json!({"type": "text", "text": "(continued)"})]));
         }
     }
-    let messages_json: Vec<Value> = converted
+    let mut messages_json: Vec<Value> = converted
         .into_iter()
         .map(|(role, blocks)| json!({"role": role, "content": blocks}))
         .collect();
+    // Explicit Anthropic cache breakpoints: the stable system prompt is cached
+    // once, and the growing conversation prefix is cached up to the last block
+    // (providers that cache automatically simply ignore the markers).
+    if let Some(last_msg) = messages_json.last_mut() {
+        if let Some(blocks) = last_msg.get_mut("content").and_then(|v| v.as_array_mut()) {
+            if let Some(block) = blocks.last_mut().and_then(|b| b.as_object_mut()) {
+                block.insert("cache_control".to_string(), json!({"type": "ephemeral"}));
+            }
+        }
+    }
     let mut body = Map::new();
     body.insert("model".to_string(), json!(model));
     body.insert("max_tokens".to_string(), json!(max_tokens));
     if !system_parts.is_empty() {
-        body.insert("system".to_string(), json!(system_parts.join("\n\n")));
+        let mut system_blocks: Vec<Value> = system_parts
+            .iter()
+            .map(|text| json!({"type": "text", "text": text}))
+            .collect();
+        if let Some(last) = system_blocks.last_mut().and_then(|b| b.as_object_mut()) {
+            last.insert("cache_control".to_string(), json!({"type": "ephemeral"}));
+        }
+        body.insert("system".to_string(), Value::Array(system_blocks));
     }
     body.insert("messages".to_string(), Value::Array(messages_json));
     if !tools.is_empty() {
@@ -973,12 +990,15 @@ mod tests {
             },
         ];
         let body = build_anthropic_body("claude-x", 512, &msgs, &tools);
-        assert_eq!(body["system"], "stable prefix");
+        assert_eq!(body["system"][0]["text"], "stable prefix");
+        assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
         // Two consecutive user messages merge into one.
         assert_eq!(body["messages"].as_array().unwrap().len(), 3);
         assert_eq!(body["messages"][0]["content"].as_array().unwrap().len(), 2);
         assert_eq!(body["messages"][1]["content"][1]["type"], "tool_use");
         assert_eq!(body["messages"][2]["content"][0]["type"], "tool_result");
+        // The last block carries a conversation cache breakpoint.
+        assert_eq!(body["messages"][2]["content"][0]["cache_control"]["type"], "ephemeral");
         assert_eq!(body["tools"][0]["input_schema"]["type"], "object");
 
         let response = json!({

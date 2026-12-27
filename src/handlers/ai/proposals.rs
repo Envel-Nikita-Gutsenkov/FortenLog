@@ -309,6 +309,27 @@ pub fn list_proposals(
     Ok(out)
 }
 
+/// Proposals created in a chat at or after `since` (used to return the
+/// proposals produced by one assistant turn in the same shape as the API).
+pub fn list_proposals_since(
+    conn: &Connection,
+    username: &str,
+    chat_id: &str,
+    since: &str,
+) -> Result<Vec<Value>, String> {
+    let sql = format!(
+        "SELECT {} FROM ai_proposals WHERE username = ?1 AND chat_id = ?2 AND created_at >= ?3 ORDER BY created_at ASC, rowid ASC",
+        PROPOSAL_COLUMNS
+    );
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| format!("failed to list proposals: {}", e))?;
+    let rows = stmt
+        .query_map(params![username, chat_id, since], map_record)
+        .map_err(|e| format!("failed to query proposals: {}", e))?;
+    Ok(rows.filter_map(|r| r.ok()).map(|rec| proposal_to_json(&rec)).collect())
+}
+
 fn load_owned_proposal(
     conn: &Connection,
     username: &str,

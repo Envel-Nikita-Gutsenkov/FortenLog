@@ -530,6 +530,7 @@ async function clearChat(chatId) {
     }
     const st = getChatState(chatId);
     st.messages = [];
+    st.proposals = [];
     st.error = '';
     const chat = findChat(chatId);
     if (chat) {
