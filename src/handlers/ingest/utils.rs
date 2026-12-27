@@ -296,6 +296,67 @@ pub fn normalize_browser(browser: Option<String>) -> Option<String> {
     Some(trimmed.to_string())
 }
 
+/// Extracts a release/version string from analytics event properties.
+///
+/// Product-agnostic heuristics: explicit `$release`, `app_version`, `version`
+/// win; otherwise the first non-internal `*_version` property is used. Build
+/// metadata properties such as `from_version`/`to_version` are ignored so a
+/// version update event does not claim the old/new version as the current one.
+pub fn extract_release(properties: Option<&serde_json::Value>) -> Option<String> {
+    let props = properties?;
+    for key in ["$release", "app_version", "version"] {
+        if let Some(value) = props.get(key).and_then(|v| v.as_str()) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    if let Some(obj) = props.as_object() {
+        for (key, value) in obj {
+            let lower = key.to_ascii_lowercase();
+            if !lower.ends_with("_version") {
+                continue;
+            }
+            if lower.starts_with('$')
+                || lower.starts_with("from_")
+                || lower.starts_with("to_")
+                || lower.contains("lib")
+                || lower.contains("os_")
+                || lower.contains("sdk")
+            {
+                continue;
+            }
+            if let Some(raw) = value.as_str() {
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Normalizes release identifiers like `Product@1.2.3+build` to `1.2.3`.
+pub fn normalize_release_version(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let after_at = trimmed.rsplit('@').next().unwrap_or(trimmed);
+    let core = after_at
+        .split(['+', ' '])
+        .next()
+        .unwrap_or(after_at)
+        .trim();
+    if core.is_empty() {
+        trimmed.to_string()
+    } else {
+        core.to_string()
+    }
+}
+
 pub fn get_client_ip(headers: &axum::http::HeaderMap, socket_addr: &std::net::SocketAddr) -> String {
     crate::middleware::client_ip::client_ip_from_parts(headers, Some(socket_addr.ip())).to_string()
 }

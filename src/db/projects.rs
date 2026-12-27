@@ -102,6 +102,74 @@ impl DbManager {
             }
             let _ = conn.pragma_update(None, "user_version", 1);
         }
+        if user_version < 2 {
+            // Heal historical ingest classification:
+            // 1) Electron apps report browser=Chrome in Sentry contexts but
+            //    runtime.name=Electron; Electron is the real runtime.
+            // 2) PostHog events used to store release_version only from the
+            //    `$release` property, while SDKs also send version fields like
+            //    `version`/`app_version`/`*_version`.
+            let mut browser_updates: Vec<String> = Vec::new();
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT e.id, p.data FROM events e INNER JOIN payloads p ON e.payload_hash = p.hash \
+                 WHERE e.event_type = 'sentry' AND e.browser IS NOT NULL AND e.browser != 'Electron'"
+            ) {
+                if let Ok(rows) = stmt.query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+                }) {
+                    for (id, data) in rows.filter_map(|r| r.ok()) {
+                        if let Ok(decompressed) = zstd::stream::decode_all(data.as_slice()) {
+                            let text = String::from_utf8_lossy(&decompressed);
+                            let is_electron = text.lines().any(|line| {
+                                serde_json::from_str::<serde_json::Value>(line)
+                                    .ok()
+                                    .and_then(|v| {
+                                        v.get("contexts")
+                                            .and_then(|c| c.get("runtime"))
+                                            .and_then(|r| r.get("name"))
+                                            .and_then(|n| n.as_str())
+                                            .map(|n| n.to_ascii_lowercase().contains("electron"))
+                                    })
+                                    .unwrap_or(false)
+                            });
+                            if is_electron {
+                                browser_updates.push(id);
+                            }
+                        }
+                    }
+                }
+            }
+            for id in browser_updates {
+                let _ = conn.execute("UPDATE events SET browser = 'Electron' WHERE id = ?1", rusqlite::params![id]);
+            }
+
+            let mut release_updates: Vec<(String, String)> = Vec::new();
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT e.id, p.data FROM events e INNER JOIN payloads p ON e.payload_hash = p.hash \
+                 WHERE e.event_type = 'posthog' AND (e.release_version IS NULL OR e.release_version = '')"
+            ) {
+                if let Ok(rows) = stmt.query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+                }) {
+                    for (id, data) in rows.filter_map(|r| r.ok()) {
+                        if let Ok(decompressed) = zstd::stream::decode_all(data.as_slice()) {
+                            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&decompressed) {
+                                if let Some(release) = crate::handlers::ingest::extract_release(value.get("properties")) {
+                                    release_updates.push((id, release));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for (id, release) in release_updates {
+                let _ = conn.execute(
+                    "UPDATE events SET release_version = ?1 WHERE id = ?2",
+                    rusqlite::params![release, id],
+                );
+            }
+            let _ = conn.pragma_update(None, "user_version", 2);
+        }
 
         // High-performance cover indexes for dashboard/cleanup queries. Created
         // after column migrations so legacy databases have all referenced columns.

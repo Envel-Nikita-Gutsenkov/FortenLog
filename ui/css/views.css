@@ -1332,6 +1332,28 @@ body.widget-resizing .builder-card { pointer-events: none; }
 .analytics-project-name { font-size: 13px; font-weight: 800; }
 .analytics-project-open { font-size: 11px; font-weight: 700; color: var(--accent); }
 
+.analytics-filters {
+    display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px;
+    margin-bottom: 20px; padding: 14px 16px;
+}
+.analytics-filters .filter-field { flex: 0 1 150px; min-width: 120px; }
+.analytics-filters .filter-field .search-input { min-width: 120px; }
+.analytics-filter-meta {
+    margin-left: auto; display: flex; align-items: center; gap: 10px;
+    font-size: 12px; color: var(--text-secondary); padding-bottom: 6px;
+}
+.analytics-loading { color: var(--accent); }
+.analytics-sort-btn {
+    display: inline-flex; align-items: center; gap: 6px; border: none; background: transparent;
+    color: inherit; font: inherit; font-size: 11px; font-weight: 800; text-transform: uppercase;
+    letter-spacing: 0.3px; cursor: pointer; padding: 0;
+}
+.analytics-sort-btn:hover, .analytics-sort-btn.is-active { color: var(--accent); }
+.analytics-sort-arrow { font-size: 10px; opacity: 0.75; }
+.analytics-release-stability.is-unknown { color: var(--text-secondary); }
+.analytics-release-users, .analytics-release-sessions { text-align: right; }
+.analytics-health-badge.is-unknown { color: var(--text-secondary); background: var(--tag-bg); }
+
 @media (max-width: 1100px) {
     .analytics-span-4, .analytics-span-6, .analytics-span-8 { grid-column: span 12; }
     .analytics-map-body { height: 340px; }
@@ -1343,6 +1365,9 @@ body.widget-resizing .builder-card { pointer-events: none; }
     .analytics-card-body { padding: 14px; }
     .analytics-events-grid { grid-template-columns: 1fr; }
     .analytics-project-grid { grid-template-columns: 1fr; }
+    .analytics-filters .filter-field { flex: 1 1 140px; }
+    .analytics-filter-meta { margin-left: 0; width: 100%; }
+    .analytics-release-table th, .analytics-release-table td { padding: 8px 8px; }
 }
 
 /* --- Project Registry --- */

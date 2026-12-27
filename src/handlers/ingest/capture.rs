@@ -6,7 +6,7 @@ use axum::{
 };
 use serde_json::Value;
 use std::sync::Arc;
-use crate::handlers::ingest::{AppState, normalize_os, normalize_browser, resolve_region, enqueue_event, too_many_requests};
+use crate::handlers::ingest::{AppState, normalize_os, normalize_browser, extract_release, resolve_region, enqueue_event, too_many_requests};
 use crate::middleware::auth::mask_ip;
 use crate::models::TelemetryEvent;
 use uuid::Uuid;
@@ -119,7 +119,7 @@ pub async fn posthog_capture(
                 .or_else(|| p.get("country_code"))
                 .or_else(|| p.get("$country"))
         }).and_then(|v| v.as_str()).map(|s| s.to_string());
-        let release = properties.and_then(|p| p.get("$release")).and_then(|v| v.as_str()).map(|s| s.to_string());
+        let release = extract_release(properties);
         let environment = properties.and_then(|p| p.get("$environment")).and_then(|v| v.as_str()).map(|s| s.to_string());
 
         let timestamp_str = event_val.get("timestamp")

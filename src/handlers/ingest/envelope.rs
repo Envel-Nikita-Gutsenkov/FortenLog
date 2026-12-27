@@ -186,7 +186,20 @@ pub async fn sentry_envelope(
 
                 if let Some(contexts) = json.get("contexts") {
                     os = normalize_os(contexts.get("os").and_then(|o| o.get("name")).and_then(|v| v.as_str()).map(|s| s.to_string()));
-                    browser = normalize_browser(contexts.get("browser").and_then(|b| b.get("name")).and_then(|v| v.as_str()).map(|s| s.to_string()));
+                    // Electron embeds Chromium and reports `browser.name = Chrome`;
+                    // the runtime context is the authoritative signal for desktop apps.
+                    let runtime_is_electron = contexts
+                        .get("runtime")
+                        .and_then(|r| r.get("name"))
+                        .and_then(|v| v.as_str())
+                        .map(|n| n.to_ascii_lowercase().contains("electron"))
+                        .unwrap_or(false);
+                    let browser_raw = if runtime_is_electron {
+                        Some("Electron".to_string())
+                    } else {
+                        contexts.get("browser").and_then(|b| b.get("name")).and_then(|v| v.as_str()).map(|s| s.to_string())
+                    };
+                    browser = normalize_browser(browser_raw);
                     geo_country = contexts.get("geo")
                         .and_then(|g| g.get("country_code"))
                         .and_then(|v| v.as_str())
