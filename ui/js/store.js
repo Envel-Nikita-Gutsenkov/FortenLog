@@ -21,7 +21,8 @@ export const store = {
         env: 'all', 
         level: 'all',
         sortKey: 'last_seen',
-        sortDir: 'desc'
+        sortDir: 'desc',
+        issuesDensity: 'comfortable'
     }
 };
 
