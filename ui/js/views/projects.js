@@ -10,15 +10,15 @@ export function renderProjects(container) {
                 <h1>Project Registry</h1>
                 ${isAdmin ? '<button class="btn btn-primary" id="btn-create-project">Create Project</button>' : ''}
             </div>
-            <div class="dashboard-grid">
+            <div class="projects-grid">
                 ${(store.projects || []).map(p => `
-                    <div class="card" style="${p.id === store.currentProjectId ? 'border-color: var(--accent);' : ''}">
-                        <div style="display: flex; justify-content: space-between; align-items: flex-start;">
-                            <div>
-                                <div style="font-weight: 800; font-size: 16px;">${escapeHtml(p.name)}</div>
-                                <div style="font-size: 11px; color: var(--text-secondary); margin-top: 4px;">ID: ${escapeHtml(p.id)}</div>
+                    <div class="card project-card" style="${p.id === store.currentProjectId ? 'border-color: var(--accent);' : ''}">
+                        <div class="project-card-head">
+                            <div class="project-card-title">
+                                <div class="project-card-name">${escapeHtml(p.name)}</div>
+                                <div class="project-card-id">ID: ${escapeHtml(p.id)}</div>
                             </div>
-                            <div style="display: flex; gap: 8px;">
+                            <div class="project-card-actions">
                                 <button class="btn btn-sm ${p.id === store.currentProjectId ? 'btn-primary' : ''}" data-action="select" data-id="${escapeAttr(p.id)}">
                                     ${p.id === store.currentProjectId ? 'Active' : 'Select'}
                                 </button>
@@ -26,12 +26,12 @@ export function renderProjects(container) {
                                 <button class="btn btn-sm btn-danger" data-action="delete" data-id="${escapeAttr(p.id)}">Delete</button>` : ''}
                             </div>
                         </div>
-                        <div style="margin-top: 16px; padding: 12px; background: var(--bg-sub); border-radius: 6px; border: 1px solid var(--border);">
-                            <div style="font-size: 10px; text-transform: uppercase; color: var(--text-secondary); margin-bottom: 6px; font-weight: 800; display: flex; justify-content: space-between;">
+                        <div class="project-card-dsn">
+                            <div style="font-size: 10px; text-transform: uppercase; color: var(--text-secondary); margin-bottom: 6px; font-weight: 800; display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
                                  <span>Client DSN (Public)</span>
                                  <span class="copy-dsn" style="cursor: pointer; color: var(--accent);" data-key="${escapeAttr(p.api_key)}" data-id="${escapeAttr(p.id)}">Copy</span>
                             </div>
-                            <code style="font-size: 11px; font-family: 'Roboto Mono', monospace; word-break: break-all; color: var(--text-primary);">${escapeHtml(`${window.location.protocol}//${p.api_key}@${window.location.host}/${p.id}`)}</code>
+                            <code>${escapeHtml(`${window.location.protocol}//${p.api_key}@${window.location.host}/${p.id}`)}</code>
                         </div>
                         <div style="margin-top: 12px; display: flex; flex-direction: column; gap: 8px; font-size: 12px; font-weight: 600;">
                             <div style="display: flex; justify-content: space-between;">
@@ -42,9 +42,9 @@ export function renderProjects(container) {
                                 <span>RAM Cache Limit:</span>
                                 <b style="color: var(--accent);">${escapeHtml(p.cache_size_mb ?? 256)} MB</b>
                             </div>
-                            <div style="display: flex; justify-content: space-between;">
+                            <div style="display: flex; justify-content: space-between; gap: 12px;">
                                 <span>GitHub Repository:</span>
-                                <b style="color: var(--text-secondary);">${escapeHtml(p.github_repo || 'Not Linked')}</b>
+                                <b style="color: var(--text-secondary); overflow-wrap: anywhere; text-align: right;">${escapeHtml(p.github_repo || 'Not Linked')}</b>
                             </div>
                         </div>
                     </div>
