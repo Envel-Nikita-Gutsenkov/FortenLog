@@ -184,8 +184,11 @@ pub async fn webauthn_login_finish(
                 &format!("method=webauthn ip={}", crate::middleware::client_ip::mask_ip(&ip)),
             );
             let mut headers = axum::http::HeaderMap::new();
-            let cookie = crate::handlers::auth::login::session_cookie_header(&session_secret, client_ctx.is_https);
-            headers.insert(axum::http::header::SET_COOKIE, cookie.parse().unwrap());
+            for cookie in crate::handlers::auth::login::session_cookie_headers(&session_secret, client_ctx.is_https) {
+                if let Ok(val) = cookie.parse() {
+                    headers.append(axum::http::header::SET_COOKIE, val);
+                }
+            }
 
             (StatusCode::OK, headers, Json(json!({ "success": true }))).into_response()
         }

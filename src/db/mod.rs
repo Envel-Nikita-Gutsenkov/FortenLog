@@ -42,24 +42,23 @@ impl DbManager {
         std::fs::create_dir_all(&base_path)?;
         std::fs::create_dir_all(base_path.join("projects"))?;
 
-        // System DB for projects, users, global settings
-        let system_manager = SqliteConnectionManager::file(base_path.join("system.db"));
-        let system_pool = Pool::new(system_manager)?;
-
-        // Apply system DB optimizations
-        {
-            let conn = system_pool.get()?;
-            conn.execute_batch("PRAGMA journal_mode=WAL;")?;
-            conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
-            conn.execute_batch("PRAGMA cache_size=-32768;")?;       // 32MB page cache
-            conn.execute_batch("PRAGMA mmap_size=67108864;")?;       // 64MB memory-mapped IO
-            conn.execute_batch("PRAGMA temp_store=MEMORY;")?;        // temp tables in RAM, not disk
-            conn.execute_batch("PRAGMA threads=4;")?;                 // parallel query processing
-            // Auto-checkpoint: SQLite triggers PASSIVE checkpoint every 1000 pages (~8MB WAL).
-            // This is per-connection hint, not a global setting.
-            conn.execute_batch("PRAGMA wal_autocheckpoint=1000;")?;  // ~8MB WAL before auto-sync
-            conn.execute_batch("PRAGMA busy_timeout=5000;")?;        // 5s wait on lock contention
-        }
+        // System DB for projects, users, global settings.
+        // PRAGMAs are applied via `with_init` so every pooled connection gets
+        // them, not only the first one created at startup.
+        let system_manager = SqliteConnectionManager::file(base_path.join("system.db"))
+            .with_init(|conn| {
+                conn.execute_batch(
+                    "PRAGMA journal_mode=WAL;
+                     PRAGMA synchronous=NORMAL;
+                     PRAGMA cache_size=-8192;
+                     PRAGMA mmap_size=33554432;
+                     PRAGMA temp_store=MEMORY;
+                     PRAGMA threads=2;
+                     PRAGMA wal_autocheckpoint=1000;
+                     PRAGMA busy_timeout=5000;",
+                )
+            });
+        let system_pool = Pool::builder().max_size(8).build(system_manager)?;
 
         Self::init_system_db(&system_pool)?;
 

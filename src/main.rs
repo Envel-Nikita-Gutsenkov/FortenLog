@@ -211,29 +211,36 @@ async fn main() -> anyhow::Result<()> {
             .max_capacity(100_000)
             .time_to_live(std::time::Duration::from_secs(3600))
             .build(),
-        ip_rate_limit: moka::future::Cache::builder()
-            .max_capacity(10000)
-            .time_to_idle(std::time::Duration::from_secs(600))
-            .time_to_live(std::time::Duration::from_secs(3600))
-            .build(),
+        ip_rate_limit: crate::handlers::ingest::RateLimiter::new(
+            std::time::Duration::from_secs(60),
+            100,
+            0,
+            10_000,
+        ),
         login_rate_limits: Arc::new(dashmap::DashMap::new()),
-        ingest_rate_limit_10m: moka::future::Cache::builder()
-            .max_capacity(100000)
-            .time_to_live(std::time::Duration::from_secs(600))
-            .build(),
-        ingest_rate_limit_day: moka::future::Cache::builder()
-            .max_capacity(100000)
-            .time_to_live(std::time::Duration::from_secs(86400))
-            .build(),
+        ingest_rate_limit_10m: crate::handlers::ingest::RateLimiter::new(
+            std::time::Duration::from_secs(600),
+            5,
+            200 * 1024,
+            100_000,
+        ),
+        ingest_rate_limit_day: crate::handlers::ingest::RateLimiter::new(
+            std::time::Duration::from_secs(86_400),
+            10,
+            0,
+            100_000,
+        ),
         issue_rpm_cache: moka::future::Cache::builder()
             .max_capacity(50000)
             .time_to_live(std::time::Duration::from_secs(60))
             .build(),
-        // 120 req/min per API key prefix; entries expire after 60s (sliding window)
-        api_key_rate_limit: moka::future::Cache::builder()
-            .max_capacity(20000)
-            .time_to_live(std::time::Duration::from_secs(60))
-            .build(),
+        // 120 req/min per API key prefix (atomic fixed window).
+        api_key_rate_limit: crate::handlers::ingest::RateLimiter::new(
+            std::time::Duration::from_secs(60),
+            120,
+            0,
+            20_000,
+        ),
         db_manager,
         auth_config: crate::middleware::auth::AuthConfig {
             allowed_ips: std::env::var("FORTENLOG_ADMIN_ALLOWED_IPS")

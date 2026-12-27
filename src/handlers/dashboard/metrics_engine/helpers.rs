@@ -41,10 +41,13 @@ pub(super) fn date_to_utc_end(date: NaiveDate) -> DateTime<Utc> {
 // Parsing / formatting helpers
 // ---------------------------------------------------------------------------
 
+/// Normalizes OS names reported by telemetry into canonical values
+/// (Windows / macOS / Linux / capitalized distribution name). Unknown or empty
+/// values return an empty string so the engine can distinguish "no data".
 pub fn normalize_os_name(raw: Option<&str>) -> String {
     let s = raw.unwrap_or("").trim();
     if s.is_empty() {
-        return "Не определено".to_string();
+        return String::new();
     }
     let l = s.to_ascii_lowercase();
     if l.contains("win") {
@@ -53,18 +56,6 @@ pub fn normalize_os_name(raw: Option<&str>) -> String {
         "macOS".to_string()
     } else if l.contains("linux") || l.contains("ubuntu") {
         "Linux".to_string()
-    } else if l == "fedora" || l.contains("fedora") || l.contains("debian") || l.contains("arch") {
-        // Preserve the reported distribution name (e.g. Fedora), it is useful
-        // for the technical audience breakdown.
-        if s.len() == 1 {
-            s.to_ascii_uppercase()
-        } else {
-            let mut chars = s.chars();
-            match chars.next() {
-                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-                None => s.to_string(),
-            }
-        }
     } else {
         let mut chars = s.chars();
         match chars.next() {
@@ -74,7 +65,7 @@ pub fn normalize_os_name(raw: Option<&str>) -> String {
     }
 }
 
-/// Normalizes a Sentry release string like `FLauncher@3.2.0+a3160af` to `3.2.0`.
+/// Normalizes a release string like `App@3.2.0+a3160af` to `3.2.0`.
 pub fn parse_sentry_version(rel: Option<&str>) -> Option<String> {
     let r = rel?.trim();
     if r.is_empty() {
@@ -173,21 +164,20 @@ pub(super) fn set_string(props: &Map<String, Value>, key: &str) -> Option<String
         .map(|s| s.to_string())
 }
 
-/// Extracts launcher version carried directly by a PostHog event, if any.
-pub fn parse_posthog_version(props: &Map<String, Value>) -> Option<String> {
-    for key in ["launcher_version", "version", "to_version"] {
+/// Extracts an application version carried directly by a PostHog event using
+/// the configured property names (config-driven, no product assumptions).
+pub fn parse_posthog_version(props: &Map<String, Value>, version_props: &[String]) -> Option<String> {
+    for key in version_props {
         if let Some(s) = json_string(props, key) {
             return Some(s);
         }
     }
-    if let Some(s) = set_string(props, "launcher_version") {
-        return Some(s);
+    for key in version_props {
+        if let Some(s) = set_string(props, key) {
+            return Some(s);
+        }
     }
     None
-}
-
-pub fn is_version_event(name: &str) -> bool {
-    matches!(name, "Launcher Loaded" | "Launcher First Launch" | "Launcher Updated")
 }
 
 pub(super) fn version_at(
@@ -301,14 +291,9 @@ pub(super) fn series_entry(name: &str, keys: &[String], values: &HashMap<String,
     json!({ "name": name, "points": points })
 }
 
-pub(super) fn events_for_props<'a>(events: &'a [&'a TelemetryEvent], name: &str) -> Vec<&'a TelemetryEvent> {
-    events.iter().copied().filter(|e| e.name == name).collect()
-}
-
 pub(super) fn active_user_set<'a>(events: &[&'a TelemetryEvent]) -> HashSet<&'a str> {
     events.iter().filter_map(|e| e.user.as_deref()).collect()
 }
-
 
 pub(super) fn filtered_events<'a>(dataset: &'a Dataset, filters: &DashboardFilters) -> Vec<&'a TelemetryEvent> {
     let mut out = Vec::new();
@@ -318,7 +303,7 @@ pub(super) fn filtered_events<'a>(dataset: &'a Dataset, filters: &DashboardFilte
                 continue;
             }
         }
-        if let Some(ref ver) = filters.launcher_version {
+        if let Some(ref ver) = filters.version {
             if !ver.is_empty() {
                 let ev_ver = ev.version.clone().or_else(|| {
                     ev.user
@@ -334,4 +319,3 @@ pub(super) fn filtered_events<'a>(dataset: &'a Dataset, filters: &DashboardFilte
     }
     out
 }
-

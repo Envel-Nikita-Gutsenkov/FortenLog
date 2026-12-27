@@ -12,14 +12,13 @@ pub async fn get_storage_stats(
         return Err(StatusCode::FORBIDDEN);
     }
     let db = Arc::clone(&state.db_manager);
+    let base_path = db.base_path.clone();
     let result = tokio::task::spawn_blocking(move || {
         let mut total_size = 0;
         let mut project_stats = Vec::new();
 
-        // 1. System DB size
-        if let Ok(meta) = std::fs::metadata("./data/system.db") {
-            total_size += meta.len();
-        }
+        // 1. System DB size (including WAL/SHM sidecars)
+        total_size += crate::handlers::maintenance::sqlite_file_footprint(&base_path.join("system.db"));
 
         // Get registered projects
         let registered_projects: std::collections::HashMap<String, String> = if let Ok(conn) = db.get_system_conn() {
@@ -31,7 +30,7 @@ pub async fn get_storage_stats(
         } else { std::collections::HashMap::new() };
 
         // 2. Project DBs sizes
-        if let Ok(entries) = std::fs::read_dir("./data/projects") {
+        if let Ok(entries) = std::fs::read_dir(base_path.join("projects")) {
             for entry in entries.filter_map(|e| e.ok()) {
                 if let Ok(meta) = entry.metadata() {
                     if meta.is_file() && entry.path().extension().and_then(|s| s.to_str()) == Some("db") {
@@ -40,7 +39,7 @@ pub async fn get_storage_stats(
                             continue;
                         }
 
-                        let size = meta.len();
+                        let size = crate::handlers::maintenance::sqlite_file_footprint(&entry.path());
                         total_size += size;
 
                         let name = registered_projects.get(&id).cloned().unwrap_or_else(|| id.clone());
@@ -65,7 +64,7 @@ pub async fn get_storage_stats(
         // 3. System free space
         use sysinfo::Disks;
         let disks = Disks::new_with_refreshed_list();
-        let canonical_path = std::fs::canonicalize("./data").unwrap_or_else(|_| std::path::PathBuf::from("./data"));
+        let canonical_path = std::fs::canonicalize(&base_path).unwrap_or_else(|_| base_path.clone());
         let free_space = disks.iter()
             .filter(|d| canonical_path.starts_with(d.mount_point()))
             .max_by_key(|d| d.mount_point().as_os_str().len())
@@ -112,9 +111,10 @@ pub async fn create_backup(
     let id_for_task = id.clone();
     let result = tokio::task::spawn_blocking(move || {
         let conn = db.get_project_pool(&id_for_task).map_err(|_| StatusCode::NOT_FOUND)?.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let backup_path = format!("./data/backups/{}_{}.db", id_for_task, chrono::Utc::now().timestamp());
-        std::fs::create_dir_all("./data/backups").map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        conn.execute("VACUUM INTO ?1", [&backup_path]).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let backups_dir = db.base_path.join("backups");
+        let backup_path = backups_dir.join(format!("{}_{}.db", id_for_task, chrono::Utc::now().timestamp()));
+        std::fs::create_dir_all(&backups_dir).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        conn.execute("VACUUM INTO ?1", [backup_path.to_string_lossy().to_string()]).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         Ok::<_, StatusCode>(StatusCode::OK)
     }).await;
 
@@ -136,9 +136,10 @@ pub async fn create_system_backup(
     let db = Arc::clone(&state.db_manager);
     let result = tokio::task::spawn_blocking(move || {
         let conn = db.get_system_conn().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let backup_path = format!("./data/backups/system_{}.db", chrono::Utc::now().timestamp());
-        std::fs::create_dir_all("./data/backups").map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        conn.execute("VACUUM INTO ?1", [backup_path]).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let backups_dir = db.base_path.join("backups");
+        let backup_path = backups_dir.join(format!("system_{}.db", chrono::Utc::now().timestamp()));
+        std::fs::create_dir_all(&backups_dir).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        conn.execute("VACUUM INTO ?1", [backup_path.to_string_lossy().to_string()]).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         Ok::<_, StatusCode>(StatusCode::OK)
     }).await;
 
@@ -207,18 +208,18 @@ pub async fn vacuum_all_databases(
 }
 
 pub async fn list_system_backups(
-    State(_state): State<Arc<AppState>>,
+    State(state): State<Arc<AppState>>,
     axum::Extension(claims): axum::Extension<Claims>,
 ) -> Result<Json<Value>, StatusCode> {
     if !claims.is_admin {
         return Err(StatusCode::FORBIDDEN);
     }
+    let backups_dir = state.db_manager.base_path.join("backups");
     let result = tokio::task::spawn_blocking(move || {
         let mut list = Vec::new();
-        let backups_dir = "./data/backups";
-        let _ = std::fs::create_dir_all(backups_dir);
+        let _ = std::fs::create_dir_all(&backups_dir);
 
-        if let Ok(entries) = std::fs::read_dir(backups_dir) {
+        if let Ok(entries) = std::fs::read_dir(&backups_dir) {
             for entry in entries.filter_map(|e| e.ok()) {
                 if let Ok(meta) = entry.metadata() {
                     if meta.is_file() {
@@ -286,7 +287,7 @@ pub async fn delete_system_backup(
     if !valid_backup_filename(&filename) {
         return StatusCode::BAD_REQUEST;
     }
-    let path = format!("./data/backups/{}", filename);
+    let path = state.db_manager.base_path.join("backups").join(&filename);
     let result = std::fs::remove_file(&path);
     if result.is_ok() {
         let action_details = format!("Deleted backup snapshot: {}", filename);
@@ -317,8 +318,8 @@ pub async fn restore_system_backup(
     let db = Arc::clone(&state.db_manager);
     let filename_for_task = filename.clone();
     let result = tokio::task::spawn_blocking(move || {
-        let backup_path = format!("./data/backups/{}", filename_for_task);
-        if !std::path::Path::new(&backup_path).exists() {
+        let backup_path = db.base_path.join("backups").join(&filename_for_task);
+        if !backup_path.exists() {
             return Err(StatusCode::NOT_FOUND);
         }
 
@@ -344,7 +345,7 @@ pub async fn restore_system_backup(
 
             db.remove_project_resources(&project_id);
 
-            let project_db_path = format!("./data/projects/{}.db", project_id);
+            let project_db_path = db.base_path.join("projects").join(format!("{}.db", project_id));
             if std::fs::copy(&backup_path, &project_db_path).is_ok() {
                 Ok(StatusCode::OK)
             } else {

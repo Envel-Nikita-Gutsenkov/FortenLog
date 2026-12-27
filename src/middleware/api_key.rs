@@ -53,19 +53,9 @@ pub async fn api_key_auth_middleware(
     // Rate-limit by key prefix (first 14 chars = "flpat_" + 8 hex)
     let key_prefix = &raw_key[..14];
     let rate_key = format!("apikey:{}", key_prefix);
-    let count = state
-        .api_key_rate_limit
-        .get(&rate_key)
-        .await
-        .unwrap_or(0u32);
-
-    if count >= 120 {
+    if !state.api_key_rate_limit.allow(&rate_key, 0) {
         return Err(StatusCode::TOO_MANY_REQUESTS);
     }
-    state
-        .api_key_rate_limit
-        .insert(rate_key.clone(), count + 1)
-        .await;
 
     // Extract client IP using centralized trusted-proxy-aware policy
     let peer = req
@@ -138,9 +128,11 @@ pub async fn api_key_auth_middleware(
             Err(_) => return Err(StatusCode::UNAUTHORIZED),
         };
 
-        // Update last_used_at asynchronously (fire-and-forget, failure is non-critical)
+        // Throttle last_used_at writes to at most once per minute per key to
+        // avoid a disk write on every authenticated API request.
         let _ = conn.execute(
-            "UPDATE api_keys SET last_used_at = ?1 WHERE id = ?2",
+            "UPDATE api_keys SET last_used_at = ?1 WHERE id = ?2
+             AND (last_used_at IS NULL OR julianday(last_used_at) <= julianday(?1) - (60.0 / 86400.0))",
             rusqlite::params![now, key_id],
         );
 

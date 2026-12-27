@@ -21,82 +21,174 @@ pub async fn run_compression(
     Ok(Json(json!({ "status": "ok", "message": "Infrastructure compressed" })))
 }
 
+fn read_setting_i64(db: &DbManager, key: &str, default: i64) -> i64 {
+    db.get_system_conn()
+        .ok()
+        .and_then(|conn| {
+            conn.query_row(
+                "SELECT value FROM system_settings WHERE key = ?1",
+                [key],
+                |row| {
+                    let s: String = row.get(0)?;
+                    Ok(s.parse::<i64>().unwrap_or(default))
+                },
+            )
+            .ok()
+        })
+        .unwrap_or(default)
+}
+
+/// Approximate disk footprint of a SQLite database including its WAL/SHM sidecars.
+pub(crate) fn sqlite_file_footprint(db_path: &std::path::Path) -> u64 {
+    let mut total = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
+    let wal = db_path.with_extension("db-wal");
+    let shm = db_path.with_extension("db-shm");
+    total += std::fs::metadata(wal).map(|m| m.len()).unwrap_or(0);
+    total += std::fs::metadata(shm).map(|m| m.len()).unwrap_or(0);
+    total
+}
+
 pub fn perform_compression(db: &DbManager) {
     let projects = get_all_projects(db);
 
-    // Get compression settings from system DB
-    let age_days: i64 = 14 * 30; // Hardcoded retention threshold for resolved/suspended issues (14 months)
+    // Compression (payload removal / PII masking) threshold in days.
+    let gdpr_days: i64 = read_setting_i64(db, "compression_age_days", 30).clamp(1, 3650);
+    let global_retention: i64 = read_setting_i64(db, "retention_days", 14).clamp(1, 3650);
 
-    let gdpr_days: i64 = if let Ok(conn) = db.get_system_conn() {
-        conn.query_row("SELECT value FROM system_settings WHERE key = 'compression_age_days'", [], |row| {
-            let s: String = row.get(0)?;
-            Ok(s.parse::<i64>().unwrap_or(30))
-        }).unwrap_or(30)
-    } else { 30 };
+    // Per-project retention overrides.
+    let project_retention: HashMap<String, i64> = if let Ok(conn) = db.get_system_conn() {
+        let mut map = HashMap::new();
+        if let Ok(mut stmt) = conn.prepare("SELECT id, retention_days FROM projects") {
+            if let Ok(rows) = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            }) {
+                for r in rows.flatten() {
+                    map.insert(r.0, r.1.clamp(1, 3650));
+                }
+            }
+        }
+        map
+    } else {
+        HashMap::new()
+    };
 
     for pid in projects {
+        let retention_days = project_retention.get(&pid).copied().unwrap_or(global_retention);
         if let Ok(pool) = db.get_project_pool(&pid) {
-            if let Ok(conn) = pool.get() {
-                // 1. Storage Optimization: Remove heavy payloads for old PostHog events
-                // We keep the `events` row so OS/Browser/Region stats don't break,
-                // but we orphan the `payload_hash` so the heavy JSON is deleted below.
-                let _ = conn.execute(
-                    "UPDATE events
-                     SET payload_hash = NULL
-                     WHERE event_type = 'posthog'
-                     AND timestamp < date('now', '-' || ?1 || ' days')",
-                    [gdpr_days]
-                );
+            if let Ok(mut conn) = pool.get() {
+                let result = (|| -> rusqlite::Result<()> {
+                    let tx = conn.transaction()?;
 
-                // 2. Delete old events (older than age_days) for resolved/suspended issues
-                let _ = conn.execute(
-                    "DELETE FROM events
-                     WHERE timestamp < date('now', '-' || ?1 || ' days')
-                     AND issue_id IN (SELECT id FROM issues WHERE status IN ('resolved', 'suspended'))",
-                    [age_days]
-                );
+                    // 1. Storage Optimization: Remove heavy payloads for old PostHog events.
+                    // We keep the `events` row so OS/Browser/Region stats don't break,
+                    // but we orphan the `payload_hash` so the heavy JSON is deleted below.
+                    tx.execute(
+                        "UPDATE events
+                         SET payload_hash = NULL
+                         WHERE event_type = 'posthog'
+                         AND payload_hash IS NOT NULL
+                         AND timestamp < date('now', '-' || ?1 || ' days')",
+                        [gdpr_days],
+                    )?;
 
-                // 3. Hard retention limit for all events (e.g. unhandled ones)
-                let max_retention = age_days.max(180);
-                let _ = conn.execute(
-                    "DELETE FROM events
-                     WHERE timestamp < date('now', '-' || ?1 || ' days')",
-                    [max_retention]
-                );
+                    // GDPR: mask HWID in bulk for old events.
+                    tx.execute(
+                        "UPDATE events SET hwid = 'REDACTED'
+                         WHERE timestamp < date('now', '-' || ?1 || ' days')
+                         AND hwid IS NOT NULL AND hwid != 'REDACTED'",
+                        [gdpr_days],
+                    )?;
 
-                // GDPR IP & HWID Masking: Mask IPs and HWIDs of events older than gdpr_days
-                if let Ok(mut stmt) = conn.prepare("SELECT id, ip_address, hwid FROM events WHERE timestamp < date('now', '-' || ?1 || ' days') AND (ip_address IS NOT NULL OR (hwid IS NOT NULL AND hwid != 'REDACTED'))") {
-                    let rows = stmt.query_map([gdpr_days], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, Option<String>>(2)?))
-                    }).ok();
-                    if let Some(rows) = rows {
-                        for r in rows.flatten() {
-                            let masked_ip = r.1.map(|ip| if ip == "REDACTED" { ip } else { crate::middleware::auth::mask_ip(&ip) });
-                            let _ = conn.execute("UPDATE events SET ip_address = ?1, hwid = 'REDACTED' WHERE id = ?2", rusqlite::params![masked_ip, r.0]);
+                    // GDPR: mask IPs using distinct values instead of per-row updates.
+                    let distinct_ips: Vec<String> = {
+                        let mut stmt = tx.prepare(
+                            "SELECT DISTINCT ip_address FROM events
+                             WHERE timestamp < date('now', '-' || ?1 || ' days')
+                             AND ip_address IS NOT NULL AND ip_address != 'REDACTED'"
+                        )?;
+                        let rows = stmt.query_map([gdpr_days], |row| row.get::<_, String>(0))?;
+                        rows.flatten().collect()
+                    };
+                    if !distinct_ips.is_empty() {
+                        let mut upd = tx.prepare(
+                            "UPDATE events SET ip_address = ?1
+                             WHERE ip_address = ?2 AND timestamp < date('now', '-' || ?3 || ' days')"
+                        )?;
+                        for raw_ip in distinct_ips {
+                            let masked = if raw_ip == "REDACTED" {
+                                raw_ip.clone()
+                            } else {
+                                crate::middleware::auth::mask_ip(&raw_ip)
+                            };
+                            if masked != raw_ip {
+                                upd.execute(rusqlite::params![masked, raw_ip, gdpr_days])?;
+                            }
                         }
                     }
+
+                    // 2. Retention: delete error/telemetry events older than the
+                    // project retention window (project setting or global default).
+                    tx.execute(
+                        "DELETE FROM events
+                         WHERE (event_type IS NULL OR event_type != 'posthog')
+                         AND timestamp < date('now', '-' || ?1 || ' days')",
+                        [retention_days],
+                    )?;
+
+                    // 3. PostHog rows are lightweight (stats only) and kept for a
+                    // longer cap so dashboards remain stable.
+                    let posthog_max_retention = retention_days.max(420);
+                    tx.execute(
+                        "DELETE FROM events
+                         WHERE event_type = 'posthog'
+                         AND timestamp < date('now', '-' || ?1 || ' days')",
+                        [posthog_max_retention],
+                    )?;
+
+                    // 4. Purge old sessions and aggregated analytics buckets.
+                    tx.execute(
+                        "DELETE FROM sessions WHERE timestamp < date('now', '-' || ?1 || ' days')",
+                        [retention_days],
+                    )?;
+                    tx.execute(
+                        "DELETE FROM analytics_rollups WHERE date_bucket < date('now', '-' || ?1 || ' days')",
+                        [retention_days],
+                    )?;
+
+                    // 5. Cleanup orphaned payloads and stack traces. Use NOT EXISTS
+                    // (NOT IN is incorrect when the subquery contains NULLs).
+                    tx.execute(
+                        "DELETE FROM payloads WHERE NOT EXISTS (
+                            SELECT 1 FROM events WHERE events.payload_hash = payloads.hash
+                         )",
+                        [],
+                    )?;
+                    tx.execute(
+                        "DELETE FROM stack_traces WHERE NOT EXISTS (
+                            SELECT 1 FROM events WHERE events.stack_hash = stack_traces.hash
+                         )",
+                        [],
+                    )?;
+
+                    tx.commit()
+                })();
+
+                if let Err(e) = result {
+                    eprintln!("[MAINTENANCE ERROR] Compression failed for project {}: {}", pid, e);
                 }
-
-                // 2. Cleanup orphaned payloads
-                let _ = conn.execute(
-                    "DELETE FROM payloads WHERE hash NOT IN (SELECT payload_hash FROM events WHERE payload_hash IS NOT NULL)",
-                    []
-                );
-
-                // 3. Cleanup orphaned stack traces
-                let _ = conn.execute(
-                    "DELETE FROM stack_traces WHERE hash NOT IN (SELECT stack_hash FROM events)",
-                    []
-                );
-
-                // 4. Shrink DB
-                let _ = conn.execute("VACUUM", []);
+                // Lightweight query-planner statistics refresh; VACUUM is left
+                // to explicit admin actions to avoid hourly full-file rewrites.
+                let _ = conn.execute_batch("PRAGMA optimize;");
             }
         }
     }
 }
 
 pub async fn storage_policy_worker(db_manager: Arc<DbManager>) {
+    let mut last_retention = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_secs(24 * 3600))
+        .unwrap_or_else(std::time::Instant::now);
+
     loop {
         // Enforce automated backups check in a blocking task safely to avoid blocking executor
         let db_clone = Arc::clone(&db_manager);
@@ -114,7 +206,7 @@ pub async fn storage_policy_worker(db_manager: Arc<DbManager>) {
             Err(_) => continue,
         };
 
-        let total_capacity = total_used + free_space;
+        let total_capacity = total_used.saturating_add(free_space).max(1);
         let usage_percent = (total_used as f64 / total_capacity as f64) * 100.0;
 
         // 2. Get threshold and auto_purge setting
@@ -130,7 +222,8 @@ pub async fn storage_policy_worker(db_manager: Arc<DbManager>) {
             (max_mb, auto_purge)
         } else { (0, true) };
 
-        // 3. Apply policies
+        // 3. Apply policies: enforce retention daily, plus emergency purge on
+        // disk pressure. Run in spawn_blocking to keep the async runtime free.
         let mut should_purge = false;
         if usage_percent > 90.0 && auto_purge {
             should_purge = true;
@@ -138,9 +231,10 @@ pub async fn storage_policy_worker(db_manager: Arc<DbManager>) {
         if max_mb > 0 && (total_used / 1024 / 1024) > (max_mb as u64) {
             should_purge = true;
         }
-
-        if should_purge {
-            perform_compression(&db_manager);
+        if should_purge || last_retention.elapsed().as_secs() >= 24 * 3600 {
+            let db = Arc::clone(&db_manager);
+            let _ = task::spawn_blocking(move || perform_compression(&db)).await;
+            last_retention = std::time::Instant::now();
         }
     }
 }
@@ -201,9 +295,9 @@ fn enforce_automated_backups(db: &DbManager) -> Result<(), Box<dyn std::error::E
         println!("[MAINTENANCE] Auto-backup is due. Creating snapshots...");
         // 1. Create System Backup
         let system_timestamp = chrono::Utc::now().timestamp();
-        let backup_dir = "./data/backups";
-        std::fs::create_dir_all(backup_dir)?;
-        let system_backup_path = format!("{}/system_{}.db", backup_dir, system_timestamp);
+        let backup_dir = db.base_path.join("backups");
+        std::fs::create_dir_all(&backup_dir)?;
+        let system_backup_path = backup_dir.join(format!("system_{}.db", system_timestamp));
 
         // Perform SQLite backup for system database safely
         let mut backup_conn = rusqlite::Connection::open(&system_backup_path)?;
@@ -219,7 +313,7 @@ fn enforce_automated_backups(db: &DbManager) -> Result<(), Box<dyn std::error::E
             for pid in projects {
                 if let Ok(pool) = db.get_project_pool(&pid) {
                     if let Ok(proj_conn) = pool.get() {
-                        let proj_backup_path = format!("{}/{}_{}.db", backup_dir, pid, system_timestamp);
+                        let proj_backup_path = backup_dir.join(format!("{}_{}.db", pid, system_timestamp));
                         if let Ok(mut dest_conn) = rusqlite::Connection::open(&proj_backup_path) {
                             if let Ok(backup) = rusqlite::backup::Backup::new(&proj_conn, &mut dest_conn) {
                                 let _ = backup.step(-1);
@@ -240,7 +334,7 @@ fn enforce_automated_backups(db: &DbManager) -> Result<(), Box<dyn std::error::E
         // 4. Prune excess old backups to enforce backup_retention_limit
         let mut target_backups: HashMap<String, Vec<(String, u64)>> = HashMap::new();
 
-        if let Ok(entries) = std::fs::read_dir(backup_dir) {
+        if let Ok(entries) = std::fs::read_dir(&backup_dir) {
             for entry in entries.flatten() {
                 if let Ok(file_type) = entry.file_type() {
                     if file_type.is_file() {
@@ -270,8 +364,8 @@ fn enforce_automated_backups(db: &DbManager) -> Result<(), Box<dyn std::error::E
             if files.len() > retention_limit {
                 let to_prune_count = files.len() - retention_limit;
                 for i in 0..to_prune_count {
-                    let file_to_delete = format!("{}/{}", backup_dir, files[i].0);
-                    println!("[MAINTENANCE] Pruning old backup snapshot for {}: {}", target, file_to_delete);
+                    let file_to_delete = backup_dir.join(&files[i].0);
+                    println!("[MAINTENANCE] Pruning old backup snapshot for {}: {:?}", target, file_to_delete);
                     let _ = std::fs::remove_file(file_to_delete);
                 }
             }
@@ -290,10 +384,8 @@ async fn get_storage_metrics(db: &DbManager) -> anyhow::Result<(u64, Vec<Value>,
         let mut total_size = 0;
         let mut project_stats = Vec::new();
 
-        // 1. System DB size
-        if let Ok(meta) = std::fs::metadata(base_path.join("system.db")) {
-            total_size += meta.len();
-        }
+        // 1. System DB size (including WAL/SHM sidecars)
+        total_size += sqlite_file_footprint(&base_path.join("system.db"));
 
         // Get registered projects
         let registered_projects: std::collections::HashMap<String, String> = if let Ok(conn) = system_pool.get() {
@@ -313,7 +405,7 @@ async fn get_storage_metrics(db: &DbManager) -> anyhow::Result<(u64, Vec<Value>,
                         if !registered_projects.contains_key(&id) {
                             continue;
                         }
-                        let size = meta.len();
+                        let size = sqlite_file_footprint(&entry.path());
                         total_size += size;
 
                         let name = registered_projects.get(&id).cloned().unwrap_or_else(|| id.clone());

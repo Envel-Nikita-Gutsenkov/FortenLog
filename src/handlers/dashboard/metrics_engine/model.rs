@@ -9,6 +9,15 @@ pub enum EventKind {
     Sentry,
 }
 
+impl EventKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            EventKind::Posthog => "posthog",
+            EventKind::Sentry => "sentry",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct TelemetryEvent {
     pub ts: DateTime<Utc>,
@@ -25,9 +34,12 @@ pub struct TelemetryEvent {
     pub props: Map<String, Value>,
 }
 
+/// Generic dashboard filters. `version` and `os` are optional dimensions that
+/// are always available from the normalized telemetry columns; the frontend
+/// may also show them as configurable filters.
 #[derive(Clone, Debug, Default)]
 pub struct DashboardFilters {
-    pub launcher_version: Option<String>,
+    pub version: Option<String>,
     pub os: Option<String>,
 }
 
@@ -102,7 +114,7 @@ pub struct Dataset {
 }
 
 impl Dataset {
-    /// All launcher versions that have ever been observed in version events.
+    /// All versions that have ever been observed in version-carrying events.
     pub fn available_versions(&self) -> Vec<String> {
         let mut set: HashSet<String> = HashSet::new();
         for list in self.version_timeline.values() {
@@ -119,7 +131,7 @@ impl Dataset {
     pub fn available_os(&self) -> Vec<String> {
         let mut set: HashSet<String> = HashSet::new();
         for ev in &self.events {
-            if !ev.os.is_empty() && ev.os != "Не определено" {
+            if !ev.os.is_empty() {
                 set.insert(ev.os.clone());
             }
         }
@@ -129,3 +141,51 @@ impl Dataset {
     }
 }
 
+/// Localized string used by metric configs. Accepts either `"текст"` or
+/// `{"ru": "текст", "en": "text"}`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Localized {
+    Plain(String),
+    Map {
+        #[serde(default)]
+        ru: String,
+        #[serde(default)]
+        en: String,
+    },
+}
+
+impl Default for Localized {
+    fn default() -> Self {
+        Localized::Plain(String::new())
+    }
+}
+
+impl Localized {
+    pub fn new(ru: &str, en: &str) -> Self {
+        Localized::Map {
+            ru: ru.to_string(),
+            en: en.to_string(),
+        }
+    }
+
+    pub fn pick(&self, lang: Lang) -> &str {
+        match self {
+            Localized::Plain(s) => s,
+            Localized::Map { ru, en } => {
+                if lang == Lang::En && !en.is_empty() {
+                    en
+                } else {
+                    ru
+                }
+            }
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Localized::Plain(s) => s.is_empty(),
+            Localized::Map { ru, en } => ru.is_empty() && en.is_empty(),
+        }
+    }
+}

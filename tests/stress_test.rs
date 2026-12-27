@@ -35,9 +35,9 @@ async fn test_comprehensive_stress_and_lifecycle() {
     let (ingest_tx, ingest_rx) = mpsc::channel(10000);
     let (session_tx, _session_rx) = mpsc::channel(1000);
     let stack_cache = moka::sync::Cache::builder().max_capacity(100_000).time_to_live(std::time::Duration::from_secs(3600)).build();
-    let ip_rate_limit = moka::future::Cache::builder().build();
-    let ingest_rate_limit_10m = moka::future::Cache::builder().build();
-    let ingest_rate_limit_day = moka::future::Cache::builder().build();
+    let ip_rate_limit = forten_log::handlers::ingest::RateLimiter::default();
+    let ingest_rate_limit_10m = forten_log::handlers::ingest::RateLimiter::default();
+    let ingest_rate_limit_day = forten_log::handlers::ingest::RateLimiter::default();
     let issue_rpm_cache = moka::future::Cache::builder().build();
     let metrics = Arc::new(IngestionPerformanceMetrics::new());
 
@@ -50,7 +50,7 @@ async fn test_comprehensive_stress_and_lifecycle() {
         ingest_rate_limit_10m,
         ingest_rate_limit_day,
         issue_rpm_cache: issue_rpm_cache.clone(),
-        api_key_rate_limit: moka::future::Cache::builder().build(),
+        api_key_rate_limit: forten_log::handlers::ingest::RateLimiter::default(),
         db_manager: db_manager.clone(),
         auth_config: forten_log::middleware::auth::AuthConfig {
             allowed_ips: vec!["*".into()],
@@ -88,8 +88,8 @@ async fn test_comprehensive_stress_and_lifecycle() {
     // ==========================================
     println!("[TEST] Simulating user spam deduplication...");
     for _ in 0..10 {
-        state.ingest_rate_limit_10m.invalidate_all();
-        state.ingest_rate_limit_day.invalidate_all();
+        state.ingest_rate_limit_10m.clear();
+        state.ingest_rate_limit_day.clear();
         let req = Request::builder()
             .method("POST")
             .uri("/api/stress-proj/envelope/?sentry_key=stress_key_123")
@@ -139,8 +139,8 @@ async fn test_comprehensive_stress_and_lifecycle() {
     issue_rpm_cache.insert(cb_fingerprint.clone(), 150).await;
 
     for _ in 0..5 {
-        state.ingest_rate_limit_10m.invalidate_all();
-        state.ingest_rate_limit_day.invalidate_all();
+        state.ingest_rate_limit_10m.clear();
+        state.ingest_rate_limit_day.clear();
         let req = Request::builder()
             .method("POST")
             .uri("/api/stress-proj/envelope/?sentry_key=stress_key_123")

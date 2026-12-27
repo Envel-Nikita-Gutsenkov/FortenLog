@@ -46,9 +46,10 @@ pub async fn query_events(
     }
 
     let db = Arc::clone(&state.db_manager);
-    let limit = params.limit.unwrap_or(100);
-    let offset = params.offset.unwrap_or(0);
-    let fetch_limit = (limit + offset) as i64;
+    // Bound pagination to prevent expensive deep scans / integer overflow.
+    let limit = params.limit.unwrap_or(100).clamp(1, 1000);
+    let offset = params.offset.unwrap_or(0).min(100_000);
+    let fetch_limit = limit.saturating_add(offset).min(101_000) as i64;
 
     // Fetch allowed projects for non-admin
     let allowed_projects: Option<String> = if !claims.is_admin {
@@ -159,13 +160,13 @@ pub async fn query_events(
                                 "issue_id": row.get::<_, Option<String>>(8)?,
                             }))
                         }).map(|rows| rows.filter_map(|r| r.ok()).collect()).unwrap_or_default();
-                        
+
                         all_events.extend(events);
                     }
                 }
             }
         }
-        
+
         all_events.sort_by(|a, b| b["timestamp"].as_str().unwrap_or("").cmp(a["timestamp"].as_str().unwrap_or("")));
         let total = all_events.len();
         let limited: Vec<Value> = all_events.into_iter().skip(offset).take(limit).collect();
@@ -191,7 +192,7 @@ pub async fn export_explorer(
     }
 
     let db = Arc::clone(&state.db_manager);
-    
+
     // Fetch allowed projects for non-admin
     let allowed_projects: Option<String> = if !claims.is_admin {
         let db_clone = db.clone();
@@ -301,7 +302,7 @@ pub async fn export_explorer(
                                 pid.clone()
                             ))
                         });
-                        
+
                         if let Ok(rows) = rows {
                             for row in rows.filter_map(|r| r.ok()) {
                                 if tx.blocking_send(Ok(axum::body::Bytes::from(row))).is_err() {

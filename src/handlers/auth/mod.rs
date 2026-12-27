@@ -38,7 +38,9 @@ where
             .get::<ConnectInfo<SocketAddr>>()
             .map(|ConnectInfo(addr)| addr.ip());
         let resolved = crate::middleware::client_ip::client_ip_from_parts(&parts.headers, socket_ip);
-        let ip = resolved.to_string();
+        // Normalize (e.g. IPv4-mapped IPv6) so the stored session IP matches the
+        // value the auth middleware compares against on subsequent requests.
+        let ip = crate::middleware::client_ip::normalize_ip(resolved).to_string();
         let is_https = crate::middleware::client_ip::request_is_https(&parts.headers, socket_ip);
 
         let user_agent = parts

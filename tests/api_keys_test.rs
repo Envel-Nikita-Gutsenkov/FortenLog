@@ -28,14 +28,12 @@ fn make_state(db_manager: Arc<DbManager>) -> Arc<AppState> {
         ingest_tx,
         session_tx,
         stack_cache: moka::sync::Cache::builder().max_capacity(1000).build(),
-        ip_rate_limit: moka::future::Cache::builder().build(),
+        ip_rate_limit: forten_log::handlers::ingest::RateLimiter::default(),
         login_rate_limits: Arc::new(dashmap::DashMap::new()),
-        ingest_rate_limit_10m: moka::future::Cache::builder().build(),
-        ingest_rate_limit_day: moka::future::Cache::builder().build(),
+        ingest_rate_limit_10m: forten_log::handlers::ingest::RateLimiter::default(),
+        ingest_rate_limit_day: forten_log::handlers::ingest::RateLimiter::default(),
         issue_rpm_cache: moka::future::Cache::builder().build(),
-        api_key_rate_limit: moka::future::Cache::builder()
-            .time_to_live(std::time::Duration::from_secs(60))
-            .build(),
+        api_key_rate_limit: forten_log::handlers::ingest::RateLimiter::default(),
         db_manager,
         auth_config: forten_log::middleware::auth::AuthConfig {
             allowed_ips: vec!["*".into()],

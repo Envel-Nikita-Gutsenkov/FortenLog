@@ -296,60 +296,74 @@ pub async fn auth_middleware(
         return Ok(next.run(req).await);
     }
 
-    // Session auth: prefer cookie, fall back to Bearer session secret.
-    let mut session_secret = req
+    // Session auth: prefer Bearer session secret, then cookies. Both the
+    // `__Host-` prefixed and the legacy cookie name are collected as candidates
+    // and tried in order, so a stale cookie of one name never shadows a valid
+    // session stored under the other (e.g. after HTTPS settings change).
+    let mut candidates: Vec<String> = Vec::new();
+
+    if let Some(bearer) = req
         .headers()
         .get("Authorization")
         .and_then(|h| h.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
-        .map(|s| s.trim().to_string());
-
-    // API tokens (flpat_) are never administrative sessions.
-    if session_secret
-        .as_deref()
-        .map(|s| s.starts_with("flpat_"))
-        .unwrap_or(false)
+        .map(|s| s.trim().to_string())
     {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
-
-    if session_secret.is_none() {
-        if let Some(cookie_str) = req
-            .headers()
-            .get(header::COOKIE)
-            .and_then(|h| h.to_str().ok())
-        {
-            let mut fallback = None;
-            for cookie in cookie_str.split(';') {
-                let cookie = cookie.trim();
-                if let Some(val) = cookie.strip_prefix("__Host-forten_sess=") {
-                    session_secret = Some(val.to_string());
-                    break;
-                }
-                if let Some(val) = cookie.strip_prefix("forten_sess=") {
-                    fallback = Some(val.to_string());
-                }
-            }
-            if session_secret.is_none() {
-                session_secret = fallback;
-            }
-        }
-    }
-
-    if let Some(session_secret) = session_secret {
-        if session_secret.is_empty() || session_secret.len() > 256 {
+        // API tokens (flpat_) are never administrative sessions.
+        if bearer.starts_with("flpat_") {
             return Err(StatusCode::UNAUTHORIZED);
         }
+        if !bearer.is_empty() {
+            candidates.push(bearer);
+        }
+    }
+
+    if let Some(cookie_str) = req
+        .headers()
+        .get(header::COOKIE)
+        .and_then(|h| h.to_str().ok())
+    {
+        let mut host_val: Option<String> = None;
+        let mut plain_val: Option<String> = None;
+        for cookie in cookie_str.split(';') {
+            let cookie = cookie.trim();
+            if host_val.is_none() {
+                if let Some(val) = cookie.strip_prefix("__Host-forten_sess=") {
+                    host_val = Some(val.to_string());
+                    continue;
+                }
+            }
+            if plain_val.is_none() {
+                if let Some(val) = cookie.strip_prefix("forten_sess=") {
+                    plain_val = Some(val.to_string());
+                }
+            }
+        }
+        if let Some(v) = host_val {
+            candidates.push(v);
+        }
+        if let Some(v) = plain_val {
+            candidates.push(v);
+        }
+    }
+
+    let current_ip = client_ip::normalize_ip(client_ip).to_string();
+    let current_ua = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("unknown")
+        .to_owned();
+    let idle_timeout = session_idle_timeout_secs();
+
+    for session_secret in candidates {
+        if session_secret.is_empty() || session_secret.len() > 256 {
+            continue;
+        }
         let session_id = crate::handlers::auth::hash_session_secret(&session_secret);
-        let current_ip = client_ip::normalize_ip(client_ip).to_string();
-        let current_ua = headers
-            .get(header::USER_AGENT)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("unknown")
-            .to_owned();
-        let idle_timeout = session_idle_timeout_secs();
         let state_clone = state.clone();
         let session_id_clone = session_id.clone();
+        let current_ip_clone = current_ip.clone();
+        let current_ua_clone = current_ua.clone();
 
         let session_data = tokio::task::spawn_blocking(move || {
             let conn = state_clone
@@ -384,15 +398,19 @@ pub async fn auth_middleware(
                     .map(|ip| ip.to_string());
                 let ip_matches = stored_ip_norm
                     .as_deref()
-                    .map(|s| s == current_ip)
+                    .map(|s| s == current_ip_clone)
                     .unwrap_or(false);
-                let ua_matches = stored_ua.as_deref().unwrap_or("unknown") == current_ua;
+                let ua_matches = stored_ua.as_deref().unwrap_or("unknown") == current_ua_clone;
                 if !ip_matches || !ua_matches {
                     tracing::warn!("Session binding violation rejected");
-                    return Err(StatusCode::UNAUTHORIZED);
+                    return Ok::<_, StatusCode>(None);
                 }
+                // Throttle session keep-alive writes to once per minute to avoid
+                // turning every authenticated request into a disk write.
                 let _ = conn.execute(
-                    "UPDATE sessions SET last_active = CURRENT_TIMESTAMP WHERE id = ?1",
+                    "UPDATE sessions SET last_active = CURRENT_TIMESTAMP
+                     WHERE id = ?1
+                     AND (last_active IS NULL OR CAST(strftime('%s', last_active) AS INTEGER) <= unixepoch() - 60)",
                     [&session_id_clone],
                 );
             }
@@ -401,44 +419,46 @@ pub async fn auth_middleware(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-        if let Some((username, is_admin, _, _, password_change_required)) = session_data? {
-            // If password change is required, block all non-essential routes.
-            if password_change_required
-                && path != "/api/system/security/password"
-                && path != "/api/system/logout"
-                && path != "/api/system/me"
-            {
-                tracing::warn!("Blocked request to '{}' - password change required.", path);
-                return Err(StatusCode::FORBIDDEN);
-            }
+        let Some((username, is_admin, _, _, password_change_required)) = session_data? else {
+            continue;
+        };
 
-            // General per-user admin API rate limit (atomic fixed window).
-            let now = std::time::Instant::now();
-            let admin_count = {
-                let mut entry = state
-                    .login_rate_limits
-                    .entry(format!("admin:{}", username))
-                    .or_insert((0, now));
-                if entry.1.elapsed().as_secs() > 60 {
-                    *entry = (1, now);
-                } else {
-                    entry.0 = entry.0.saturating_add(1);
-                }
-                entry.0
-            };
-            if admin_count > 600 {
-                tracing::warn!("Admin API rate limit exceeded for user '{}'", username);
-                return Err(StatusCode::TOO_MANY_REQUESTS);
-            }
-
-            req.extensions_mut().insert(Claims {
-                sub: username,
-                is_admin,
-                session_id,
-                password_change_required,
-            });
-            return Ok(next.run(req).await);
+        // If password change is required, block all non-essential routes.
+        if password_change_required
+            && path != "/api/system/security/password"
+            && path != "/api/system/logout"
+            && path != "/api/system/me"
+        {
+            tracing::warn!("Blocked request to '{}' - password change required.", path);
+            return Err(StatusCode::FORBIDDEN);
         }
+
+        // General per-user admin API rate limit (atomic fixed window).
+        let now = std::time::Instant::now();
+        let admin_count = {
+            let mut entry = state
+                .login_rate_limits
+                .entry(format!("admin:{}", username))
+                .or_insert((0, now));
+            if entry.1.elapsed().as_secs() > 60 {
+                *entry = (1, now);
+            } else {
+                entry.0 = entry.0.saturating_add(1);
+            }
+            entry.0
+        };
+        if admin_count > 600 {
+            tracing::warn!("Admin API rate limit exceeded for user '{}'", username);
+            return Err(StatusCode::TOO_MANY_REQUESTS);
+        }
+
+        req.extensions_mut().insert(Claims {
+            sub: username,
+            is_admin,
+            session_id,
+            password_change_required,
+        });
+        return Ok(next.run(req).await);
     }
 
     // Stealth mode: return 404 instead of 401 to hide the admin panel existence

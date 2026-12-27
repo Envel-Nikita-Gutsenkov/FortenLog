@@ -6,10 +6,18 @@ use axum::{
 };
 use serde_json::Value;
 use std::sync::Arc;
-use crate::handlers::ingest::{AppState, normalize_os};
+use crate::handlers::ingest::{AppState, normalize_os, enqueue_event, too_many_requests};
+use crate::middleware::auth::mask_ip;
 use crate::models::TelemetryEvent;
 use uuid::Uuid;
 use chrono::Utc;
+
+/// Hard cap on events accepted in a single PostHog batch request. The body is
+/// also capped by the router's body limit; this protects CPU from a flood of
+/// tiny objects that would otherwise each be compressed and enqueued.
+const MAX_CAPTURE_BATCH_EVENTS: usize = 500;
+/// Per-event payload cap before compression (matches the public body limit).
+const MAX_EVENT_PAYLOAD_BYTES: usize = 512 * 1024;
 
 pub async fn posthog_capture(
     State(state): State<Arc<AppState>>,
@@ -22,20 +30,9 @@ pub async fn posthog_capture(
     let ip = crate::handlers::ingest::get_client_ip(&headers, &addr);
     {
         let key = format!("ip_limit:{}", ip);
-        let mut stats = state.ip_rate_limit.get(&key).await.unwrap_or((0, std::time::Instant::now()));
-        
-        if stats.1.elapsed().as_secs() > 60 {
-            stats.0 = 1;
-            stats.1 = std::time::Instant::now();
-        } else {
-            stats.0 += 1;
-        }
-        
-        state.ip_rate_limit.insert(key, stats).await;
-
-        if stats.0 > 100 {
+        if !state.ip_rate_limit.allow(&key, 0) {
             state.metrics.total_rate_limited.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            return (StatusCode::TOO_MANY_REQUESTS, [("Connection", "close")]).into_response();
+            return too_many_requests(60);
         }
     }
 
@@ -66,13 +63,12 @@ pub async fn posthog_capture(
         Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, [("Connection", "close")]).into_response(),
     };
 
-    let max_size_bytes: usize = 2 * 1024 * 1024;
-
     let project_id: Result<String, _> = sys_conn.query_row(
         "SELECT id FROM projects WHERE api_key = ?1",
-        [api_key.clone()],
+        [api_key.as_str()],
         |row| row.get(0)
     );
+    drop(sys_conn);
 
     let project_id = match project_id {
         Ok(id) => id,
@@ -82,6 +78,10 @@ pub async fn posthog_capture(
     // 3. Extract events from batch or single payload
     let mut events = Vec::new();
     if let Some(batch) = payload.get("batch").and_then(|v| v.as_array()) {
+        if batch.len() > MAX_CAPTURE_BATCH_EVENTS {
+            state.metrics.total_dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return (StatusCode::PAYLOAD_TOO_LARGE, [("Connection", "close")]).into_response();
+        }
         for item in batch {
             events.push(item.clone());
         }
@@ -132,8 +132,8 @@ pub async fn posthog_capture(
         }
 
         let mut body_str = event_val.to_string();
-        if body_str.len() > max_size_bytes {
-            let mut new_body = body_str.chars().take(max_size_bytes).collect::<String>();
+        if body_str.len() > MAX_EVENT_PAYLOAD_BYTES {
+            let mut new_body = body_str.chars().take(MAX_EVENT_PAYLOAD_BYTES).collect::<String>();
             new_body.push_str("...[TRUNCATED]");
             body_str = new_body;
         }
@@ -142,29 +142,18 @@ pub async fn posthog_capture(
         let payload_hash = crate::handlers::ingest::calculate_hash(&payload_bytes);
 
         let fingerprint = format!("{}-{}-{}", project_id, event_name, distinct_id).replace('/', "-");
-        
-        let user_ip = addr.ip().to_string();
-        let rate_key = format!("{}-{}", project_id, user_ip);
-        
-        let mut allow = true;
+
+        let rate_key = format!("{}-{}", project_id, ip);
         let payload_len = payload_bytes.len() as u64;
 
         // 10 minute limit (5 issues max, 200kb max)
-        let mut stats_10m = state.ingest_rate_limit_10m.get(&rate_key).await.unwrap_or((0, 0));
-        stats_10m.0 += 1;
-        stats_10m.1 += payload_len;
-        if stats_10m.0 > 5 || stats_10m.1 > 200 * 1024 { allow = false; }
-        else { state.ingest_rate_limit_10m.insert(rate_key.clone(), stats_10m).await; }
-
+        let allow_10m = state.ingest_rate_limit_10m.allow(&rate_key, payload_len);
         // 1 day limit (10 issues max)
-        let mut stats_day = state.ingest_rate_limit_day.get(&rate_key).await.unwrap_or((0, 0));
-        stats_day.0 += 1;
-        stats_day.1 += payload_len;
-        if stats_day.0 > 10 { allow = false; }
-        else { state.ingest_rate_limit_day.insert(rate_key.clone(), stats_day).await; }
+        let allow_day = state.ingest_rate_limit_day.allow(&rate_key, 0);
 
-        if !allow {
-            return (StatusCode::TOO_MANY_REQUESTS, [("Connection", "close")]).into_response();
+        if !allow_10m || !allow_day {
+            state.metrics.total_rate_limited.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return too_many_requests(600);
         }
 
         let user_fp = format!("{}-{}", fingerprint, distinct_id);
@@ -182,10 +171,12 @@ pub async fn posthog_capture(
             payload: payload_bytes,
             payload_hash,
             fingerprint,
-            ip_address: Some(user_ip),
+            // Store only the privacy-preserving masked IP; the full IP is used
+            // transiently above for rate limiting and coarse region derivation.
+            ip_address: Some(mask_ip(&ip)),
             os,
             browser,
-            region: crate::handlers::ingest::resolve_region(&Some(addr.ip().to_string())),
+            region: crate::handlers::ingest::resolve_region(&Some(ip.clone())),
             tags: None,
             release_version: release,
             environment,
@@ -193,9 +184,10 @@ pub async fn posthog_capture(
             culprit: Some("posthog capture".to_string()),
         };
 
-        if state.ingest_tx.try_send(event).is_err() {
-            // Queue is full, return 429
-            return (StatusCode::TOO_MANY_REQUESTS, [("Connection", "close")]).into_response();
+        if !enqueue_event(&state, event) {
+            // Queue is full / byte budget exhausted, return 429
+            state.metrics.total_dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return too_many_requests(1);
         }
     }
 

@@ -200,3 +200,42 @@ pub fn normalize_os(os: Option<String>) -> Option<String> {
 pub fn get_client_ip(headers: &axum::http::HeaderMap, socket_addr: &std::net::SocketAddr) -> String {
     crate::middleware::client_ip::client_ip_from_parts(headers, Some(socket_addr.ip())).to_string()
 }
+
+/// Approximate memory cost of an event buffered in the ingestion channel.
+pub const QUEUE_EVENT_OVERHEAD_BYTES: usize = 256;
+
+pub fn event_queue_cost(event: &crate::models::TelemetryEvent) -> usize {
+    event.payload.len().saturating_add(QUEUE_EVENT_OVERHEAD_BYTES)
+}
+
+/// Enqueue an event while respecting both the channel capacity and the byte
+/// budget. Returns `false` when the system is overloaded (caller should shed
+/// load with HTTP 429 instead of growing memory unboundedly).
+pub fn enqueue_event(state: &crate::handlers::ingest::AppState, event: crate::models::TelemetryEvent) -> bool {
+    let cost = event_queue_cost(&event);
+    if !state.metrics.try_reserve_queue_bytes(cost) {
+        return false;
+    }
+    if state.ingest_tx.try_send(event).is_ok() {
+        true
+    } else {
+        state.metrics.release_queue_bytes(cost);
+        false
+    }
+}
+
+/// Overload / rate-limit response with a `Retry-After` hint and connection close.
+pub fn too_many_requests(retry_after_secs: u64) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let mut response = (
+        axum::http::StatusCode::TOO_MANY_REQUESTS,
+        [("Connection", "close")],
+    )
+        .into_response();
+    if let Ok(value) = axum::http::HeaderValue::from_str(&retry_after_secs.to_string()) {
+        response
+            .headers_mut()
+            .insert(axum::http::header::RETRY_AFTER, value);
+    }
+    response
+}

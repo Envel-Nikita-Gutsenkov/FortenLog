@@ -99,6 +99,25 @@ pub fn session_cookie_header(secret: &str, secure: bool) -> String {
     }
 }
 
+/// All Set-Cookie values for a fresh login: sets the active session cookie and
+/// clears the alternate cookie name so a stale cookie from an earlier
+/// deployment (Secure vs non-Secure) can never shadow the new session.
+pub fn session_cookie_headers(secret: &str, secure: bool) -> Vec<String> {
+    let mut values = vec![session_cookie_header(secret, secure)];
+    if secure {
+        values.push(
+            "forten_sess=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0".to_string(),
+        );
+    } else {
+        // Over HTTPS browsers accept a Secure cookie deletion even if the app
+        // itself did not detect TLS termination (e.g. no trusted proxy config).
+        values.push(
+            "__Host-forten_sess=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0".to_string(),
+        );
+    }
+    values
+}
+
 /// Set-Cookie values that remove both the modern and legacy session cookies.
 pub fn clear_session_cookies(secure: bool) -> Vec<String> {
     let mut values = Vec::new();
@@ -339,9 +358,10 @@ pub async fn login(
             );
 
             let mut headers = ax_auth::http::HeaderMap::new();
-            let cookie = session_cookie_header(&session_secret, is_https);
-            if let Ok(val) = cookie.parse() {
-                headers.insert(ax_auth::http::header::SET_COOKIE, val);
+            for cookie in session_cookie_headers(&session_secret, is_https) {
+                if let Ok(val) = cookie.parse() {
+                    headers.append(ax_auth::http::header::SET_COOKIE, val);
+                }
             }
 
             (

@@ -15,13 +15,13 @@ use tokio::sync::mpsc;
 async fn test_sentry_ingestion_endpoint() {
     let (tx, _rx) = mpsc::channel(100);
     let (session_tx, _session_rx) = mpsc::channel(100);
-    
+
     // Clean up test data directory to ensure a clean run
     let test_dir = "./test_data_integration";
     let _ = std::fs::remove_dir_all(test_dir);
 
     let db_manager = Arc::new(DbManager::new(test_dir).unwrap());
-    
+
     // Insert project '1' to satisfy the existence check
     {
         let conn = db_manager.get_system_conn().unwrap();
@@ -35,12 +35,12 @@ async fn test_sentry_ingestion_endpoint() {
         ingest_tx: tx,
         session_tx,
         stack_cache: moka::sync::Cache::builder().max_capacity(10_000).build(),
-        ip_rate_limit: moka::future::Cache::builder().build(),
+        ip_rate_limit: forten_log::handlers::ingest::RateLimiter::default(),
         login_rate_limits: Arc::new(dashmap::DashMap::new()),
-        ingest_rate_limit_10m: moka::future::Cache::builder().build(),
-        ingest_rate_limit_day: moka::future::Cache::builder().build(),
+        ingest_rate_limit_10m: forten_log::handlers::ingest::RateLimiter::default(),
+        ingest_rate_limit_day: forten_log::handlers::ingest::RateLimiter::default(),
         issue_rpm_cache: moka::future::Cache::builder().build(),
-        api_key_rate_limit: moka::future::Cache::builder().build(),
+        api_key_rate_limit: forten_log::handlers::ingest::RateLimiter::default(),
         db_manager,
         auth_config: forten_log::middleware::auth::AuthConfig { allowed_ips: vec!["*".into()], stealth_mode: false },
         metrics: Arc::new(forten_log::handlers::ingest::IngestionPerformanceMetrics::new()),
@@ -65,22 +65,22 @@ async fn test_sentry_ingestion_endpoint() {
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::OK);
-    
+
     // Clean up
     let _ = std::fs::remove_dir_all(test_dir);
 }
 
 #[tokio::test]
 async fn test_posthog_ingestion_endpoint() {
-    let (tx, _rx) = mpsc::channel(100);
+    let (tx, mut rx) = mpsc::channel(100);
     let (session_tx, _session_rx) = mpsc::channel(100);
-    
+
     // Clean up test data directory to ensure a clean run
     let test_dir = "./test_data_posthog_integration";
     let _ = std::fs::remove_dir_all(test_dir);
 
     let db_manager = Arc::new(DbManager::new(test_dir).unwrap());
-    
+
     // Insert project 'test-proj' with API key 'fl_posthog_key'
     {
         let conn = db_manager.get_system_conn().unwrap();
@@ -94,12 +94,12 @@ async fn test_posthog_ingestion_endpoint() {
         ingest_tx: tx,
         session_tx,
         stack_cache: moka::sync::Cache::builder().max_capacity(10_000).build(),
-        ip_rate_limit: moka::future::Cache::builder().build(),
+        ip_rate_limit: forten_log::handlers::ingest::RateLimiter::default(),
         login_rate_limits: Arc::new(dashmap::DashMap::new()),
-        ingest_rate_limit_10m: moka::future::Cache::builder().build(),
-        ingest_rate_limit_day: moka::future::Cache::builder().build(),
+        ingest_rate_limit_10m: forten_log::handlers::ingest::RateLimiter::default(),
+        ingest_rate_limit_day: forten_log::handlers::ingest::RateLimiter::default(),
         issue_rpm_cache: moka::future::Cache::builder().build(),
-        api_key_rate_limit: moka::future::Cache::builder().build(),
+        api_key_rate_limit: forten_log::handlers::ingest::RateLimiter::default(),
         db_manager,
         auth_config: forten_log::middleware::auth::AuthConfig { allowed_ips: vec!["*".into()], stealth_mode: false },
         metrics: Arc::new(forten_log::handlers::ingest::IngestionPerformanceMetrics::new()),
@@ -132,8 +132,92 @@ async fn test_posthog_ingestion_endpoint() {
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::OK);
-    
+    let queued = rx.try_recv().expect("event should be queued");
+    assert_eq!(
+        queued.ip_address.as_deref(),
+        Some("127.0.0.0"),
+        "capture must persist only a masked IP address"
+    );
+
     // Clean up
+    let _ = std::fs::remove_dir_all(test_dir);
+}
+
+#[tokio::test]
+async fn test_retention_cleanup_prunes_old_data() {
+    use forten_log::handlers::maintenance::perform_compression;
+
+    let test_dir = "./test_data_retention_integration";
+    let _ = std::fs::remove_dir_all(test_dir);
+    let db_manager = Arc::new(DbManager::new(test_dir).unwrap());
+
+    {
+        let conn = db_manager.get_system_conn().unwrap();
+        conn.execute(
+            "INSERT INTO projects (id, name, api_key, retention_days) VALUES ('ret', 'Retention', 'fl_ret', 14)",
+            [],
+        ).unwrap();
+    }
+    {
+        let pool = db_manager.get_project_pool("ret").unwrap();
+        let conn = pool.get().unwrap();
+        conn.execute_batch("
+            INSERT INTO payloads (hash, data, size_original, size_compressed) VALUES ('p_old', X'00', 1, 1);
+            INSERT INTO payloads (hash, data, size_original, size_compressed) VALUES ('p_recent', X'00', 1, 1);
+            INSERT INTO events (id, timestamp, event_type, payload_hash) VALUES ('e_error_old', datetime('now', '-20 days'), 'sentry', NULL);
+            INSERT INTO events (id, timestamp, event_type, payload_hash, ip_address, hwid) VALUES ('e_posthog_old', datetime('now', '-40 days'), 'posthog', 'p_old', '203.0.113.77', 'hwid-old');
+            INSERT INTO events (id, timestamp, event_type, payload_hash) VALUES ('e_recent', datetime('now', '-1 day'), 'sentry', 'p_recent');
+            INSERT INTO sessions (id, timestamp) VALUES ('s_old', datetime('now', '-20 days'));
+            INSERT INTO analytics_rollups (id, event_name, properties_hash, count, properties_json, date_bucket) VALUES ('r_old', 'x', 'h', 1, '{}', date('now', '-20 days'));
+        ").unwrap();
+    }
+
+    perform_compression(&db_manager);
+
+    {
+        let pool = db_manager.get_project_pool("ret").unwrap();
+        let conn = pool.get().unwrap();
+        let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(count("SELECT COUNT(*) FROM events WHERE id = 'e_error_old'"), 0);
+        assert_eq!(count("SELECT COUNT(*) FROM events WHERE id = 'e_recent'"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM sessions WHERE id = 's_old'"), 0);
+        assert_eq!(count("SELECT COUNT(*) FROM analytics_rollups WHERE id = 'r_old'"), 0);
+        assert_eq!(count("SELECT COUNT(*) FROM payloads WHERE hash = 'p_old'"), 0);
+        assert_eq!(count("SELECT COUNT(*) FROM payloads WHERE hash = 'p_recent'"), 1);
+
+        let ph: Option<String> = conn.query_row(
+            "SELECT payload_hash FROM events WHERE id = 'e_posthog_old'", [], |r| r.get(0)
+        ).unwrap();
+        assert!(ph.is_none(), "old PostHog payload hash must be cleared");
+        let (ip, hwid): (Option<String>, Option<String>) = conn.query_row(
+            "SELECT ip_address, hwid FROM events WHERE id = 'e_posthog_old'", [], |r| Ok((r.get(0)?, r.get(1)?))
+        ).unwrap();
+        assert_eq!(ip.as_deref(), Some("203.0.113.0"));
+        assert_eq!(hwid.as_deref(), Some("REDACTED"));
+    }
+
+    let _ = std::fs::remove_dir_all(test_dir);
+}
+
+#[test]
+fn pool_pragmas_apply_to_multiple_connections() {
+    let test_dir = "./test_data_pragma_integration";
+    let _ = std::fs::remove_dir_all(test_dir);
+    let db_manager = DbManager::new(test_dir).unwrap();
+    let c1 = db_manager.get_system_conn().unwrap();
+    let _c2 = db_manager.get_system_conn().unwrap();
+    let busy: i64 = c1.query_row("PRAGMA busy_timeout", [], |r| r.get(0)).unwrap();
+    assert_eq!(busy, 5000);
+    let mode: String = c1.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+    assert_eq!(mode.to_lowercase(), "wal");
+    let sync: i64 = c1.query_row("PRAGMA synchronous", [], |r| r.get(0)).unwrap();
+    assert_eq!(sync, 1);
+
+    { let _ = db_manager.get_project_pool("p1").unwrap(); }
+    let p1 = db_manager.get_project_pool("p1").unwrap().get().unwrap();
+    let p2 = db_manager.get_project_pool("p1").unwrap().get().unwrap();
+    assert_eq!(p1.query_row::<i64, _, _>("PRAGMA busy_timeout", [], |r| r.get(0)).unwrap(), 5000);
+    assert_eq!(p2.query_row::<i64, _, _>("PRAGMA busy_timeout", [], |r| r.get(0)).unwrap(), 5000);
     let _ = std::fs::remove_dir_all(test_dir);
 }
 
@@ -141,12 +225,12 @@ async fn test_posthog_ingestion_endpoint() {
 async fn test_custom_query_endpoint() {
     let (tx, _rx) = mpsc::channel(100);
     let (session_tx, _session_rx) = mpsc::channel(100);
-    
+
     let test_dir = "./test_data_query_integration";
     let _ = std::fs::remove_dir_all(test_dir);
 
     let db_manager = Arc::new(DbManager::new(test_dir).unwrap());
-    
+
     // Insert project 'proj1'
     {
         let conn = db_manager.get_system_conn().unwrap();
@@ -154,7 +238,7 @@ async fn test_custom_query_endpoint() {
             "INSERT OR IGNORE INTO projects (id, name, api_key) VALUES ('proj1', 'Query Project', 'key1')",
             [],
         );
-        
+
         // Initialize project pool and insert some mock events
         let pool = db_manager.get_project_pool("proj1").unwrap();
         let conn = pool.get().unwrap();
@@ -176,12 +260,12 @@ async fn test_custom_query_endpoint() {
         ingest_tx: tx,
         session_tx,
         stack_cache: moka::sync::Cache::builder().max_capacity(10_000).build(),
-        ip_rate_limit: moka::future::Cache::builder().build(),
+        ip_rate_limit: forten_log::handlers::ingest::RateLimiter::default(),
         login_rate_limits: Arc::new(dashmap::DashMap::new()),
-        ingest_rate_limit_10m: moka::future::Cache::builder().build(),
-        ingest_rate_limit_day: moka::future::Cache::builder().build(),
+        ingest_rate_limit_10m: forten_log::handlers::ingest::RateLimiter::default(),
+        ingest_rate_limit_day: forten_log::handlers::ingest::RateLimiter::default(),
         issue_rpm_cache: moka::future::Cache::builder().build(),
-        api_key_rate_limit: moka::future::Cache::builder().build(),
+        api_key_rate_limit: forten_log::handlers::ingest::RateLimiter::default(),
         db_manager,
         auth_config: forten_log::middleware::auth::AuthConfig { allowed_ips: vec!["*".into()], stealth_mode: false },
         metrics: Arc::new(forten_log::handlers::ingest::IngestionPerformanceMetrics::new()),
@@ -219,11 +303,11 @@ async fn test_custom_query_endpoint() {
         .unwrap();
 
     assert_eq!(response1.status(), StatusCode::OK);
-    
+
     // Parse response
     let body_bytes = axum::body::to_bytes(response1.into_body(), 10000).await.unwrap();
     let json_data: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
-    
+
     let arr = json_data.as_array().unwrap();
     assert_eq!(arr.len(), 1);
     assert_eq!(arr[0]["name"], "Windows");
@@ -263,14 +347,14 @@ async fn test_custom_query_endpoint() {
 async fn test_issue_id_with_special_characters() {
     let (tx, _rx) = mpsc::channel(100);
     let (session_tx, _session_rx) = mpsc::channel(100);
-    
+
     let test_dir = "./test_data_special_chars";
     let _ = std::fs::remove_dir_all(test_dir);
 
     let db_manager = Arc::new(DbManager::new(test_dir).unwrap());
-    
+
     let issue_id = "demo-ConnectionTimeoutError-Failed to acquire a database connection after 30000ms. Active connections: 50/50.";
-    
+
     // Insert project 'proj1' and the issue with special characters
     {
         let conn = db_manager.get_system_conn().unwrap();
@@ -278,7 +362,7 @@ async fn test_issue_id_with_special_characters() {
             "INSERT OR IGNORE INTO projects (id, name, api_key) VALUES ('proj1', 'Special Project', 'key1')",
             [],
         );
-        
+
         let pool = db_manager.get_project_pool("proj1").unwrap();
         let conn = pool.get().unwrap();
         let _ = conn.execute(
@@ -292,12 +376,12 @@ async fn test_issue_id_with_special_characters() {
         ingest_tx: tx,
         session_tx,
         stack_cache: moka::sync::Cache::builder().max_capacity(10_000).build(),
-        ip_rate_limit: moka::future::Cache::builder().build(),
+        ip_rate_limit: forten_log::handlers::ingest::RateLimiter::default(),
         login_rate_limits: Arc::new(dashmap::DashMap::new()),
-        ingest_rate_limit_10m: moka::future::Cache::builder().build(),
-        ingest_rate_limit_day: moka::future::Cache::builder().build(),
+        ingest_rate_limit_10m: forten_log::handlers::ingest::RateLimiter::default(),
+        ingest_rate_limit_day: forten_log::handlers::ingest::RateLimiter::default(),
         issue_rpm_cache: moka::future::Cache::builder().build(),
-        api_key_rate_limit: moka::future::Cache::builder().build(),
+        api_key_rate_limit: forten_log::handlers::ingest::RateLimiter::default(),
         db_manager,
         auth_config: forten_log::middleware::auth::AuthConfig { allowed_ips: vec!["*".into()], stealth_mode: false },
         metrics: Arc::new(forten_log::handlers::ingest::IngestionPerformanceMetrics::new()),
@@ -338,12 +422,12 @@ async fn test_issue_id_with_special_characters() {
 async fn test_empty_sentry_envelope() {
     let (tx, _rx) = mpsc::channel(100);
     let (session_tx, _session_rx) = mpsc::channel(100);
-    
+
     let test_dir = "./test_data_empty_env";
     let _ = std::fs::remove_dir_all(test_dir);
 
     let db_manager = Arc::new(DbManager::new(test_dir).unwrap());
-    
+
     // Insert project '1' to satisfy the existence check
     {
         let conn = db_manager.get_system_conn().unwrap();
@@ -357,12 +441,12 @@ async fn test_empty_sentry_envelope() {
         ingest_tx: tx,
         session_tx,
         stack_cache: moka::sync::Cache::builder().max_capacity(10_000).build(),
-        ip_rate_limit: moka::future::Cache::builder().build(),
+        ip_rate_limit: forten_log::handlers::ingest::RateLimiter::default(),
         login_rate_limits: Arc::new(dashmap::DashMap::new()),
-        ingest_rate_limit_10m: moka::future::Cache::builder().build(),
-        ingest_rate_limit_day: moka::future::Cache::builder().build(),
+        ingest_rate_limit_10m: forten_log::handlers::ingest::RateLimiter::default(),
+        ingest_rate_limit_day: forten_log::handlers::ingest::RateLimiter::default(),
         issue_rpm_cache: moka::future::Cache::builder().build(),
-        api_key_rate_limit: moka::future::Cache::builder().build(),
+        api_key_rate_limit: forten_log::handlers::ingest::RateLimiter::default(),
         db_manager,
         auth_config: forten_log::middleware::auth::AuthConfig { allowed_ips: vec!["*".into()], stealth_mode: false },
         metrics: Arc::new(forten_log::handlers::ingest::IngestionPerformanceMetrics::new()),
@@ -388,7 +472,7 @@ async fn test_empty_sentry_envelope() {
 
     // Verify it is rejected with BAD_REQUEST
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    
+
     // Clean up
     let _ = std::fs::remove_dir_all(test_dir);
 }
