@@ -1,4 +1,5 @@
 import { api } from '../api.js';
+import { escapeHtml, escapeAttr } from '../utils.js';
 import { buildWidgetDOM } from './dashboard/WidgetDOM.js';
 import { configureWidgetModal } from './dashboard/WidgetModal.js';
 
@@ -66,7 +67,7 @@ export async function renderDashboardBuilder() {
             const { data } = await api('/api/settings/projects');
             projectsList = data || [];
             selectProject.innerHTML = '<option value="">-- Select Project --</option>' +
-                projectsList.map(p => `<option value="${p.id}">${p.name}</option>`).join('');
+                projectsList.map(p => `<option value="${escapeAttr(p.id)}">${escapeHtml(p.name)}</option>`).join('');
             
             selectProject.onchange = async () => {
                 widgets = [];
@@ -88,10 +89,10 @@ export async function renderDashboardBuilder() {
     const loadDashboards = async () => {
         try {
             const projectId = selectProject.value || 'all';
-            const { data: list } = await api(`/api/dashboards?project_id=${projectId}`);
+            const { data: list } = await api(`/api/dashboards?project_id=${encodeURIComponent(projectId)}`);
             const safeList = list || [];
             selectDashboard.innerHTML = '<option value="">-- Load Dashboard --</option>' + 
-                safeList.map(d => `<option value="${d.id}">${d.name}</option>`).join('');
+                safeList.map(d => `<option value="${escapeAttr(d.id)}">${escapeHtml(d.name)}</option>`).join('');
             
             selectDashboard.onchange = async () => {
                 const id = selectDashboard.value;

@@ -1,5 +1,6 @@
 import { store } from '../store.js';
 import { DonutChart, BarChart, WorldMap } from '../components.js';
+import { escapeHtml, escapeAttr } from '../utils.js';
 
 export function renderAnalytics(container) {
     const stats = store.stats || {};
@@ -9,7 +10,7 @@ export function renderAnalytics(container) {
             <div style="display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 40px; border-bottom: 1px solid var(--border); padding-bottom: 20px;">
                 <div>
                     <h1 style="font-size: 32px; font-weight: 800; letter-spacing: -1px; margin-bottom: 8px;">Analytics & Insights</h1>
-                    <p style="color: var(--text-secondary); font-size: 14px;">Real-time telemetry for <b style="color: var(--accent); font-weight: 800;">${store.projects.find(p => p.id === store.currentProjectId)?.name || 'All Projects'}</b></p>
+                    <p style="color: var(--text-secondary); font-size: 14px;">Real-time telemetry for <b style="color: var(--accent); font-weight: 800;">${escapeHtml(store.projects.find(p => p.id === store.currentProjectId)?.name || 'All Projects')}</b></p>
                 </div>
                 <div style="display: flex; gap: 12px; margin-bottom: 5px;">
                     <span class="tag-badge" style="padding: 6px 14px; background: rgba(0, 184, 148, 0.1); color: #00b894;">● SYSTEM_ONLINE</span>
@@ -67,8 +68,8 @@ export function renderAnalytics(container) {
                                             
                                             return `
                                                 <tr>
-                                                    <td style="white-space: nowrap; text-overflow: ellipsis; overflow: hidden;"><code style="font-size: 11px; background: var(--bg-sub); padding: 4px 8px; border-radius: 4px; border: 1px solid var(--border); color: var(--accent); font-weight: 800;" title="${r.version}">${r.version}</code></td>
-                                                    ${showProject ? `<td style="white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-size: 11.5px; font-weight: 700; color: var(--text-secondary);" title="${r.project_name}">${r.project_name}</td>` : ''}
+                                                    <td style="white-space: nowrap; text-overflow: ellipsis; overflow: hidden;"><code style="font-size: 11px; background: var(--bg-sub); padding: 4px 8px; border-radius: 4px; border: 1px solid var(--border); color: var(--accent); font-weight: 800;" title="${escapeAttr(r.version)}">${escapeHtml(r.version)}</code></td>
+                                                    ${showProject ? `<td style="white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-size: 11.5px; font-weight: 700; color: var(--text-secondary);" title="${escapeAttr(r.project_name)}">${escapeHtml(r.project_name)}</td>` : ''}
                                                     <td style="font-weight: 800; color: var(--text-primary); white-space: nowrap;">${r.unique_users || 0}</td>
                                                     <td style="font-weight: 800; color: ${isHealthy ? '#00b894' : '#d63031'}; white-space: nowrap;">${stability.toFixed(2)}%</td>
                                                     <td style="white-space: nowrap;">
@@ -103,7 +104,7 @@ export function renderAnalytics(container) {
                     <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 24px; margin-top: 10px;">
                         ${(stats.custom_events || []).map(e => `
                             <div class="stat-card" style="padding: 24px; background: var(--bg-sub);">
-                                <div class="label">${e.name}</div>
+                                <div class="label">${escapeHtml(e.name)}</div>
                                 <div class="value">${e.count.toLocaleString()}</div>
                                 <div style="font-size: 11px; color: var(--success); font-weight: 700; margin-top: 4px;">ACTIVE</div>
                             </div>
@@ -131,7 +132,7 @@ function renderBars(data) {
             <div style="flex: 1; display: flex; flex-direction: column; align-items: center; gap: 10px;">
                 <div style="font-size: 11px; font-weight: 800;">${d.count}</div>
                 <div style="width: 100%; height: ${h}px; background: linear-gradient(0deg, var(--accent), #a29bfe); border-radius: 4px 4px 0 0; transition: height 0.5s ease; box-shadow: 0 4px 12px rgba(108, 92, 231, 0.2);"></div>
-                <div style="font-size: 10px; color: var(--text-secondary); text-align: center; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; width: 100%;" title="${d.name}">${d.name}</div>
+                <div style="font-size: 10px; color: var(--text-secondary); text-align: center; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; width: 100%;" title="${escapeAttr(d.name)}">${escapeHtml(d.name)}</div>
             </div>
         `;
     }).join('');
@@ -145,7 +146,7 @@ function renderProgressBars(data) {
         return `
             <div>
                 <div style="display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 6px; font-weight: 600;">
-                    <span>${d.name}</span>
+                    <span>${escapeHtml(d.name)}</span>
                     <span>${p}%</span>
                 </div>
                 <div style="width: 100%; height: 8px; background: var(--bg-sub); border-radius: 4px; overflow: hidden; border: 1px solid var(--border);">

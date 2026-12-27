@@ -24,39 +24,7 @@ fn ip_allowed(client_ip: &str, allowlist: &[String]) -> bool {
     if allowlist.is_empty() {
         return true;
     }
-    let client_ip_addr = client_ip.parse::<std::net::IpAddr>();
-
-    for entry in allowlist {
-        if entry == client_ip {
-            return true;
-        }
-        if let Some((net_addr, prefix_len)) = entry.split_once('/') {
-            if let (Ok(ref client_addr), Ok(net), Ok(bits)) = (
-                &client_ip_addr,
-                net_addr.parse::<std::net::IpAddr>(),
-                prefix_len.parse::<u32>(),
-            ) {
-                match (client_addr, net) {
-                    (std::net::IpAddr::V4(c), std::net::IpAddr::V4(n)) => {
-                        if bits == 0 { return true; }
-                        let mask = u32::MAX << (32 - bits.min(32));
-                        if (u32::from(*c) & mask) == (u32::from(n) & mask) {
-                            return true;
-                        }
-                    }
-                    (std::net::IpAddr::V6(c), std::net::IpAddr::V6(n)) => {
-                        if bits == 0 { return true; }
-                        let mask = u128::MAX << (128 - bits.min(128));
-                        if (u128::from(*c) & mask) == (u128::from(n) & mask) {
-                            return true;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    false
+    crate::middleware::client_ip::ip_str_in_list(client_ip, allowlist)
 }
 
 pub async fn api_key_auth_middleware(
@@ -99,16 +67,18 @@ pub async fn api_key_auth_middleware(
         .insert(rate_key.clone(), count + 1)
         .await;
 
-    // Extract client IP
-    let client_ip = req
+    // Extract client IP using centralized trusted-proxy-aware policy
+    let peer = req
         .extensions()
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-        .map(|ci| ci.0.ip().to_string())
-        .unwrap_or_default();
+        .map(|ci| ci.0);
+    let client_ip = crate::middleware::client_ip::client_ip_from_parts(req.headers(), peer.map(|p| p.ip()))
+        .to_string();
 
     // Lookup key in DB
     let db = Arc::clone(&state.db_manager);
-    let now = chrono::Utc::now().to_rfc3339();
+    let now_dt = chrono::Utc::now();
+    let now = now_dt.to_rfc3339();
 
     let claims = tokio::task::spawn_blocking(move || {
         let conn = db.get_system_conn().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -138,21 +108,35 @@ pub async fn api_key_auth_middleware(
         }
 
         if let Some(ref exp) = expires_at {
-            if exp.as_str() < now.as_str() {
-                return Err(StatusCode::UNAUTHORIZED);
+            match chrono::DateTime::parse_from_rfc3339(exp) {
+                Ok(expiry) => {
+                    if expiry.with_timezone(&chrono::Utc) <= now_dt {
+                        return Err(StatusCode::UNAUTHORIZED);
+                    }
+                }
+                Err(_) => return Err(StatusCode::UNAUTHORIZED),
             }
         }
 
-        // IP allowlist check
+        // IP allowlist check — malformed stored policy fails closed
         if let Some(ref ips_json) = allowed_ips_json {
-            let allowlist: Vec<String> = serde_json::from_str(ips_json).unwrap_or_default();
+            let allowlist: Vec<String> = match serde_json::from_str(ips_json) {
+                Ok(list) => list,
+                Err(_) => return Err(StatusCode::FORBIDDEN),
+            };
             if !allowlist.is_empty() && !ip_allowed(&client_ip, &allowlist) {
                 return Err(StatusCode::FORBIDDEN);
             }
         }
 
-        let project_ids: Vec<String> = serde_json::from_str(&project_ids_json).unwrap_or_default();
-        let scopes: Vec<String> = serde_json::from_str(&scopes_json).unwrap_or_default();
+        let project_ids: Vec<String> = match serde_json::from_str(&project_ids_json) {
+            Ok(v) => v,
+            Err(_) => return Err(StatusCode::UNAUTHORIZED),
+        };
+        let scopes: Vec<String> = match serde_json::from_str(&scopes_json) {
+            Ok(v) => v,
+            Err(_) => return Err(StatusCode::UNAUTHORIZED),
+        };
 
         // Update last_used_at asynchronously (fire-and-forget, failure is non-critical)
         let _ = conn.execute(

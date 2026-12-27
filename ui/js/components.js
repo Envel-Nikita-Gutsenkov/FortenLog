@@ -1,7 +1,8 @@
 // FortenLog UI Components
+import { escapeHtml, escapeAttr } from './utils.js';
 
 export function createIcon(id, size = 16) {
-    return `<svg style="width: ${size}px; height: ${size}px;"><use href="#icon-${id}"></use></svg>`;
+    return `<svg style="width: ${Number(size)}px; height: ${Number(size)}px;"><use href="#icon-${escapeAttr(id)}"></use></svg>`;
 }
 
 export function BarChart(data, options = {}) {
@@ -17,8 +18,8 @@ export function BarChart(data, options = {}) {
                 return `
                     <div class="bar-container" style="flex: 1; display: flex; flex-direction: column; align-items: center; gap: 8px;">
                         <div class="bar-value" style="font-size: 10px; font-weight: 800; color: var(--accent);">${d.count}</div>
-                        <div class="bar" title="${d.name}: ${d.count}" style="width: 100%; height: ${h}px; background: var(--accent); border-radius: 4px 4px 0 0; opacity: 0.8; transition: all 0.3s ease;"></div>
-                        <div class="bar-label" style="font-size: 10px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; width: 100%; text-align: center;">${d.name}</div>
+                        <div class="bar" title="${escapeAttr(d.name)}: ${escapeAttr(d.count)}" style="width: 100%; height: ${h}px; background: var(--accent); border-radius: 4px 4px 0 0; opacity: 0.8; transition: all 0.3s ease;"></div>
+                        <div class="bar-label" style="font-size: 10px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; width: 100%; text-align: center;">${escapeHtml(d.name)}</div>
                     </div>
                 `;
             }).join('')}
@@ -67,7 +68,7 @@ export function DonutChart(data, options = {}) {
                 ${data.map((d, i) => `
                     <div style="display: flex; align-items: center; gap: 8px; font-size: 11px;">
                         <div style="width: 10px; height: 10px; border-radius: 2px; background: ${colors[i % colors.length]};"></div>
-                        <span style="color: var(--text-secondary); font-weight: 600;">${d.name}</span>
+                        <span style="color: var(--text-secondary); font-weight: 600;">${escapeHtml(d.name)}</span>
                         <span style="color: var(--text-primary); font-weight: 800;">${Math.round(d.count/total*100)}%</span>
                     </div>
                 `).join('')}
@@ -186,8 +187,8 @@ export function WorldMap(data, options = {}) {
     const sorted = [...data].sort((a, b) => b.count - a.count).slice(0, 6);
 
     const legendHtml = sorted.map(d => {
-        const countryCode = d.name.toLowerCase();
-        const name = countryNames[countryCode] || d.name.toUpperCase();
+        const countryCode = (d.name || '').toLowerCase();
+        const name = countryNames[countryCode] || (d.name || '').toUpperCase();
         const pct = Math.round((d.count / total) * 100);
         const maxLog = Math.log(max + 1);
         const valLog = Math.log(d.count + 1);
@@ -196,7 +197,7 @@ export function WorldMap(data, options = {}) {
         return `
             <div style="display: flex; align-items: center; gap: 8px; font-size: 11px; background: var(--bg-sub); padding: 4px 10px; border-radius: 6px; border: 1px solid var(--border);">
                 <span style="width: 8px; height: 8px; border-radius: 50%; background: ${color}; display: inline-block;"></span>
-                <span style="font-weight: 700; color: var(--text-primary);">${name}</span>
+                <span style="font-weight: 700; color: var(--text-primary);">${escapeHtml(name)}</span>
                 <span style="color: var(--text-secondary); font-weight: 600;">${d.count} (${pct}%)</span>
             </div>
         `;
@@ -204,11 +205,6 @@ export function WorldMap(data, options = {}) {
     
     return `<div style="display: flex; flex-direction: column; height: 100%; justify-content: space-between; gap: 16px;">
         <div class="world-map-container" style="flex: 1; display: flex; align-items: center; justify-content: center; overflow: hidden; min-height: 0;">
-            <style>
-                #world-map { width: 100%; height: 100%; max-width: 100%; max-height: 100%; }
-                #world-map path { fill: rgba(128,128,128,0.1); stroke: rgba(255,255,255,0.15); stroke-width: 0.5px; transition: fill 0.3s ease; }
-                #world-map path:hover { fill: rgba(108, 92, 231, 0.6) !important; cursor: pointer; stroke: rgba(255,255,255,0.4); stroke-width: 1px; }
-            </style>
             ${svgStr}
         </div>
         <div class="world-map-legend" style="display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; padding-top: 12px; border-top: 1px solid var(--border);">

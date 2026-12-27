@@ -1,16 +1,43 @@
+# Build outputs
 /target
-/.env
+/target_test*
+/fuzz/target
+/dist
+
+# Secrets / environment files
+.env
+.env.*
+!.env.example
+/deployment/.env
+/deployment/.env.*
+
+# Local runtime data, databases and backups
 /data
-/backup.zip
+**/data/
+/tests/fixtures/fortenlog_db/
 *.db
 *.db-shm
 *.db-wal
-/target_test*
+*.db-journal
+/backup.zip
+/backups/
+backups/
+*.tar.gz
+*.key
+*.pem
+
+# Generated deployment artifacts (must never be committed)
+/deployment/nginx.conf
+/deployment/fortenlog.host.nginx.conf
+/fortenlog.host.nginx.conf
+/deployment/nginx-admin.d/
+/deployment/certbot_webroot/
 /test_data_*
 /test_apikey_*
 /test_v1_*
-/fuzz/target
-/dist
+
+# Agent metadata
+.agent/
 
 # OS generated files
 .DS_Store

@@ -2,24 +2,28 @@ use std::sync::Arc;
 use std::collections::HashMap;
 use crate::db::DbManager;
 use crate::handlers::ingest::AppState;
-use axum::{extract::State, Json};
+use axum::{extract::State, http::StatusCode, Json};
 use serde_json::{json, Value};
 use tokio::task;
 
 pub async fn run_compression(
     State(state): State<Arc<AppState>>,
-) -> Json<Value> {
+    axum::Extension(claims): axum::Extension<crate::handlers::auth::Claims>,
+) -> Result<Json<Value>, StatusCode> {
+    if !claims.is_admin {
+        return Err(StatusCode::FORBIDDEN);
+    }
     let db = Arc::clone(&state.db_manager);
     task::spawn_blocking(move || {
         perform_compression(&db);
-    }).await.unwrap();
-    
-    Json(json!({ "status": "ok", "message": "Infrastructure compressed" }))
+    }).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok(Json(json!({ "status": "ok", "message": "Infrastructure compressed" })))
 }
 
 pub fn perform_compression(db: &DbManager) {
     let projects = get_all_projects(db);
-    
+
     // Get compression settings from system DB
     let age_days: i64 = 14 * 30; // Hardcoded retention threshold for resolved/suspended issues (14 months)
 
@@ -37,16 +41,16 @@ pub fn perform_compression(db: &DbManager) {
                 // We keep the `events` row so OS/Browser/Region stats don't break,
                 // but we orphan the `payload_hash` so the heavy JSON is deleted below.
                 let _ = conn.execute(
-                    "UPDATE events 
-                     SET payload_hash = NULL 
-                     WHERE event_type = 'posthog' 
+                    "UPDATE events
+                     SET payload_hash = NULL
+                     WHERE event_type = 'posthog'
                      AND timestamp < date('now', '-' || ?1 || ' days')",
                     [gdpr_days]
                 );
 
                 // 2. Delete old events (older than age_days) for resolved/suspended issues
                 let _ = conn.execute(
-                    "DELETE FROM events 
+                    "DELETE FROM events
                      WHERE timestamp < date('now', '-' || ?1 || ' days')
                      AND issue_id IN (SELECT id FROM issues WHERE status IN ('resolved', 'suspended'))",
                     [age_days]
@@ -55,7 +59,7 @@ pub fn perform_compression(db: &DbManager) {
                 // 3. Hard retention limit for all events (e.g. unhandled ones)
                 let max_retention = age_days.max(180);
                 let _ = conn.execute(
-                    "DELETE FROM events 
+                    "DELETE FROM events
                      WHERE timestamp < date('now', '-' || ?1 || ' days')",
                     [max_retention]
                 );
@@ -103,7 +107,7 @@ pub async fn storage_policy_worker(db_manager: Arc<DbManager>) {
         }).await;
 
         tokio::time::sleep(tokio::time::Duration::from_secs(3600)).await; // Every hour
-        
+
         // 1. Check total storage
         let (total_used, _, free_space) = match get_storage_metrics(&db_manager).await {
             Ok(m) => m,
@@ -281,7 +285,7 @@ async fn get_storage_metrics(db: &DbManager) -> anyhow::Result<(u64, Vec<Value>,
     let system_pool = db.system_pool.clone();
     let project_pools = db.project_pools.clone();
     let base_path = db.base_path.clone();
-    
+
     task::spawn_blocking(move || {
         let mut total_size = 0;
         let mut project_stats = Vec::new();
@@ -311,7 +315,7 @@ async fn get_storage_metrics(db: &DbManager) -> anyhow::Result<(u64, Vec<Value>,
                         }
                         let size = meta.len();
                         total_size += size;
-                        
+
                         let name = registered_projects.get(&id).cloned().unwrap_or_else(|| id.clone());
                         let mut event_count = 0;
                         if let Some(pool) = project_pools.get(&id) {

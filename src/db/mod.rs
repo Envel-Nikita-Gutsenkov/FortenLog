@@ -12,6 +12,19 @@ pub mod cache;
 
 const DEFAULT_CACHE_MB: u64 = 256;
 
+/// Validate a project identifier before it is used in SQL, paths or caches.
+/// Permits existing IDs (alphanumeric, dash, underscore) while rejecting path
+/// separators, traversal and control characters.
+pub fn is_valid_project_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id != "."
+        && id != ".."
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 pub struct DbManager {
     pub(crate) base_path: PathBuf,
     pub(crate) system_pool: Pool<SqliteConnectionManager>,
@@ -32,7 +45,7 @@ impl DbManager {
         // System DB for projects, users, global settings
         let system_manager = SqliteConnectionManager::file(base_path.join("system.db"));
         let system_pool = Pool::new(system_manager)?;
-        
+
         // Apply system DB optimizations
         {
             let conn = system_pool.get()?;
@@ -47,8 +60,19 @@ impl DbManager {
             conn.execute_batch("PRAGMA wal_autocheckpoint=1000;")?;  // ~8MB WAL before auto-sync
             conn.execute_batch("PRAGMA busy_timeout=5000;")?;        // 5s wait on lock contention
         }
-        
+
         Self::init_system_db(&system_pool)?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let db_path = base_path.join("system.db");
+            if let Ok(meta) = std::fs::metadata(&db_path) {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o600);
+                let _ = std::fs::set_permissions(&db_path, perms);
+            }
+        }
 
         let cache = Cache::builder()
             .max_capacity(256 * 1024 * 1024) // 256MB

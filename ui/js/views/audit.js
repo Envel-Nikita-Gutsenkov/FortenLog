@@ -1,4 +1,5 @@
 import { api } from '../api.js';
+import { escapeHtml } from '../utils.js';
 
 export async function renderAudit(container) {
     container.innerHTML = `
@@ -204,7 +205,7 @@ export async function renderAudit(container) {
             return `
                 <tr class="issue-row">
                     <td class="text-secondary" style="font-size: 12px; padding: 14px 24px; font-family: 'Roboto Mono', monospace;">
-                        ${new Date(l.timestamp).toLocaleString()}
+                        ${escapeHtml(new Date(l.timestamp).toLocaleString())}
                     </td>
                     <td style="padding: 14px 20px;">
                         <span style="font-size: 13px; font-weight: 700; color: var(--text-primary);">${escapeHtml(l.username)}</span>
@@ -225,7 +226,7 @@ export async function renderAudit(container) {
     // Toggle Sort Arrow and State
     thTimestamp.onclick = () => {
         isDescending = !isDescending;
-        sortArrow.innerHTML = isDescending ? '&darr;' : '&uarr;';
+        sortArrow.textContent = isDescending ? '↓' : '↑';
         applyFilters();
     };
 
@@ -266,26 +267,30 @@ export async function renderAudit(container) {
             return;
         }
 
-        let csvContent = "data:text/csv;charset=utf-8,";
-        csvContent += "Timestamp,User,Action Type,Details\n";
+        let csvContent = "Timestamp,User,Action Type,Details\n";
 
         filtered.forEach(l => {
+            const details = String(l.details ?? '');
+            const user = String(l.username ?? '');
+            const action = String(l.action ?? '');
             const row = [
                 new Date(l.timestamp).toLocaleString().replace(/,/g, ""),
-                l.username,
-                l.action,
-                `"${l.details.replace(/"/g, '""')}"`
+                user,
+                action,
+                `"${details.replace(/"/g, '""')}"`
             ];
             csvContent += row.join(",") + "\n";
         });
 
-        const encodedUri = encodeURI(csvContent);
+        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
         const link = document.createElement("a");
-        link.setAttribute("href", encodedUri);
+        link.setAttribute("href", url);
         link.setAttribute("download", `security_audit_log_${new Date().toISOString().slice(0,10)}.csv`);
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
+        URL.revokeObjectURL(url);
     };
 
     // Input listeners for filter triggers
@@ -328,7 +333,7 @@ export async function renderAudit(container) {
                             
                             <div style="display: flex; gap: 12px;">
                                 <button class="btn btn-danger" id="btn-modal-confirm-purge-audit" style="flex: 1; height: 44px; font-weight: 700;">Purge Old Logs</button>
-                                <button class="btn" onclick="closeModal()" style="flex: 1; height: 44px;">Cancel</button>
+                                <button class="btn" type="button" data-action="close-modal" style="flex: 1; height: 44px;">Cancel</button>
                             </div>
                         </div>
                     `,
@@ -381,12 +386,6 @@ export async function renderAudit(container) {
                 }
             }));
         };
-    }
-
-    // Escape HTML Helper
-    function escapeHtml(str) {
-        if (!str) return '';
-        return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
     }
 
     // Call first load

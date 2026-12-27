@@ -19,25 +19,6 @@ pub async fn get_system_settings(
             "retention_days": "14"
         });
 
-        let commit_hash = std::process::Command::new("git")
-            .args(["rev-parse", "--short", "HEAD"])
-            .output()
-            .ok()
-            .and_then(|out| String::from_utf8(out.stdout).ok())
-            .map(|s| s.trim().to_string())
-            .unwrap_or_else(|| "81532e1d".to_string());
-
-        let commit_date = std::process::Command::new("git")
-            .args(["log", "-1", "--format=%cd", "--date=format:%Y-%m-%d %H:%M:%S"])
-            .output()
-            .ok()
-            .and_then(|out| String::from_utf8(out.stdout).ok())
-            .map(|s| s.trim().to_string())
-            .unwrap_or_else(|| "2026-05-18 13:44:15".to_string());
-
-        settings["_software_version"] = json!(env!("CARGO_PKG_VERSION"));
-        settings["_build_commit"] = json!(commit_hash);
-        settings["_build_date"] = json!(commit_date);
         if let Ok(conn) = db.get_system_conn() {
             if let Ok(mut stmt) = conn.prepare("SELECT key, value FROM system_settings") {
                 if let Ok(rows) = stmt.query_map([], |row| {
@@ -49,9 +30,15 @@ pub async fn get_system_settings(
                 }
             }
         }
+
+        // Build metadata is embedded at compile time; keep it authoritative
+        // and never let stale values in system_settings override it.
+        settings["_software_version"] = json!(env!("CARGO_PKG_VERSION"));
+        settings["_build_commit"] = json!(env!("FORTENLOG_BUILD_COMMIT"));
+        settings["_build_date"] = json!(env!("FORTENLOG_BUILD_DATE"));
         settings
     }).await.unwrap_or_else(|_| json!({}));
-    
+
     Ok(Json(result))
 }
 

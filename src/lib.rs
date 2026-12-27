@@ -6,6 +6,7 @@ pub mod middleware;
 pub mod models;
 pub mod ui;
 pub mod security;
+pub mod outbound;
 
 #[cfg(test)]
 mod tests {
@@ -24,7 +25,7 @@ mod tests {
             }
         });
         super::handlers::ingest::strip_pii(&mut data);
-        
+
         assert_eq!(data["user"], "testuser");
         assert!(data["password"].is_null());
         assert!(data["nested"]["token"].is_null());

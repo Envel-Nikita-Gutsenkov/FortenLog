@@ -16,6 +16,85 @@ pub struct IssueListParams {
     pub sort: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IssueStatusUpdate {
+    pub status: Option<String>,
+    pub resolved_in_version: Option<String>,
+    pub is_suppressed: Option<bool>,
+}
+
+pub async fn v1_update_issue_status(
+    State(state): State<Arc<AppState>>,
+    axum::Extension(claims): axum::Extension<ApiKeyClaims>,
+    axum::extract::Path((project_id, issue_id)): axum::extract::Path<(String, String)>,
+    Json(update): Json<IssueStatusUpdate>,
+) -> Result<StatusCode, StatusCode> {
+    require_scope(&claims, "issues:write")?;
+    let db = state.db_manager.clone();
+    check_project_access(db.clone(), &claims, project_id.clone()).await?;
+
+    if update.status.is_none() && update.resolved_in_version.is_none() && update.is_suppressed.is_none() {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    if let Some(ref status) = update.status {
+        if !matches!(status.as_str(), "resolved" | "unhandled") {
+            return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        }
+    }
+    let resolved_version = update.resolved_in_version.as_deref().map(str::trim).map(String::from);
+    if let Some(ref version) = resolved_version {
+        if version.is_empty() || version.len() > 128 || version.chars().any(|c| c.is_control()) {
+            return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        }
+    }
+
+    let pool = db.get_project_pool(&project_id).map_err(|_| StatusCode::NOT_FOUND)?;
+    let mut actions: Vec<String> = Vec::new();
+    if let Some(ref status) = update.status { actions.push(format!("status={}", status)); }
+    if let Some(ref version) = resolved_version { actions.push(format!("resolved_in_version={}", version)); }
+    if let Some(suppressed) = update.is_suppressed { actions.push(format!("is_suppressed={}", suppressed)); }
+    let audit_actions = actions.join(";");
+    let issue_id_for_db = issue_id.clone();
+
+    let changed = tokio::task::spawn_blocking(move || {
+        let conn = pool.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        // Only whitelisted columns are ever constructed into SQL; values are parameterized.
+        let mut set_clauses: Vec<&str> = Vec::new();
+        let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+        if let Some(status) = update.status {
+            set_clauses.push("status = ?");
+            params.push(Box::new(status));
+        }
+        if let Some(version) = resolved_version {
+            set_clauses.push("resolved_in_version = ?");
+            params.push(Box::new(version));
+        }
+        if let Some(suppressed) = update.is_suppressed {
+            set_clauses.push("is_suppressed = ?");
+            params.push(Box::new(if suppressed { 1i64 } else { 0i64 }));
+        }
+        let sql = format!("UPDATE issues SET {} WHERE id = ?", set_clauses.join(", "));
+        params.push(Box::new(issue_id_for_db));
+        let refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
+        conn.execute(&sql, refs.as_slice()).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    }).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
+
+    if changed == 0 {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    db.invalidate_dashboard_cache(&project_id).await;
+
+    crate::handlers::settings_audit::log_audit(
+        state.db_manager.clone(),
+        &format!("apikey:{}", claims.key_id),
+        "API_UPDATE_ISSUE",
+        &format!("project={}, issue={}, {}", project_id, issue_id, audit_actions),
+    ).await;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// GET /v1/projects/:project_id/issues
 pub async fn v1_list_issues(
     State(state): State<Arc<AppState>>,
@@ -50,8 +129,9 @@ pub async fn v1_list_issues(
             sql_params.push(Box::new(st.clone()));
         }
         if let Some(ref q) = q_filter {
-            where_clauses.push("(title LIKE ? OR culprit LIKE ?)");
-            let pattern = format!("%{}%", q.replace('%', "\\%").replace('_', "\\_"));
+            where_clauses.push("(title LIKE ? ESCAPE '\\' OR culprit LIKE ? ESCAPE '\\')");
+            let escaped = q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+            let pattern = format!("%{}%", escaped);
             sql_params.push(Box::new(pattern.clone()));
             sql_params.push(Box::new(pattern));
         }

@@ -5,8 +5,18 @@ use sha2::{Digest, Sha256};
 
 impl DbManager {
     pub(crate) fn init_system_db(pool: &Pool<SqliteConnectionManager>) -> anyhow::Result<()> {
-        let conn = pool.get()?;
+        let mut conn = pool.get()?;
         conn.execute_batch(include_str!("sqlite_system.sql"))?;
+
+
+        // Legacy sessions have no trustworthy issuance time; leave them expired.
+        let has_issued_at: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'issued_at')",
+            [], |row| row.get(0),
+        )?;
+        if !has_issued_at {
+            conn.execute("ALTER TABLE sessions ADD COLUMN issued_at INTEGER", [])?;
+        }
 
         // System DB Migrations
         let _ = conn.execute("ALTER TABLE projects ADD COLUMN github_repo TEXT", []);
@@ -33,6 +43,19 @@ impl DbManager {
             CREATE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash);
             CREATE INDEX IF NOT EXISTS idx_api_keys_owner ON api_keys(owner);"
         );
+
+        // 2026 security hardening migrations (additive, preserve existing rows)
+        let _ = conn.execute("ALTER TABLE api_keys ADD COLUMN description TEXT", []);
+        let _ = conn.execute("ALTER TABLE api_keys ADD COLUMN created_by TEXT", []);
+        let _ = conn.execute("ALTER TABLE api_keys ADD COLUMN updated_at TEXT", []);
+        // Sessions now store SHA-256 hashes of 256-bit session secrets in `id`.
+        // Legacy rows created with raw UUID identifiers cannot be matched anymore
+        // and are explicitly invalidated (users must sign in again after upgrade).
+        let _ = conn.execute("UPDATE sessions SET is_revoked = 1 WHERE length(id) != 64", []);
+        let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_username ON sessions(username)", []);
+        let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_issued_at ON sessions(issued_at)", []);
+        let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_login_history_username ON login_history(username)", []);
+        let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_logs_timestamp ON audit_logs(timestamp)", []);
 
         Ok(())
     }
@@ -65,19 +88,19 @@ impl DbManager {
             if let Ok(mut conn) = pool.get() {
                 if let Ok(tx) = conn.transaction() {
                     let now_str = chrono::Utc::now().to_rfc3339();
-                    
+
                     // Generate fingerprint based on component and error message
                     let mut hasher = Sha256::new();
                     hasher.update(component.as_bytes());
                     hasher.update(error_message.as_bytes());
                     let error_hash = format!("{:x}", hasher.finalize());
                     let fingerprint = format!("internal-{}-{}", component.replace(' ', "_"), &error_hash[..16]);
-                    
+
                     // Prepare stack trace hash
                     let mut hasher_st = Sha256::new();
                     hasher_st.update(fingerprint.as_bytes());
                     let stack_hash = format!("{:x}", hasher_st.finalize());
-                    
+
                     // Prepare payload JSON
                     let payload_json = serde_json::json!({
                         "exception": {
@@ -95,30 +118,30 @@ impl DbManager {
                             "context": context.unwrap_or("")
                         }
                     });
-                    
+
                     let payload_bytes = serde_json::to_vec(&payload_json).unwrap_or_default();
                     let payload_len = payload_bytes.len() as i64;
-                    
+
                     // Compress with zstd
                     let compressed_payload = zstd::stream::encode_all(&payload_bytes[..], 0).unwrap_or_else(|_| payload_bytes.clone());
                     let compressed_len = compressed_payload.len() as i64;
-                    
+
                     let mut hasher_pl = Sha256::new();
                     hasher_pl.update(&compressed_payload);
                     let payload_hash = format!("{:x}", hasher_pl.finalize());
-                    
+
                     // Insert payload
                     let _ = tx.execute(
                         "INSERT OR IGNORE INTO payloads (hash, data, size_original, size_compressed) VALUES (?1, ?2, ?3, ?4)",
                         rusqlite::params![payload_hash, compressed_payload, payload_len, compressed_len]
                     );
-                    
+
                     // Insert stack trace
                     let _ = tx.execute(
                         "INSERT OR IGNORE INTO stack_traces (hash, normalized) VALUES (?1, ?2)",
                         rusqlite::params![stack_hash, fingerprint]
                     );
-                    
+
                     // Insert or update issue
                     let _ = tx.execute(
                         "INSERT INTO issues (id, title, culprit, status, count, users_affected, last_seen, is_suppressed)
@@ -133,7 +156,7 @@ impl DbManager {
                             now_str
                         ]
                     );
-                    
+
                     // Insert event
                     let event_id = uuid::Uuid::new_v4().to_string();
                     let _ = tx.execute(
@@ -148,7 +171,7 @@ impl DbManager {
                             error_message
                         ]
                     );
-                    
+
                     if tx.commit().is_ok() {
                         // Invalidate caches in background
                         let cache_opt = self.project_caches.get("default-project").map(|c| c.clone());
@@ -176,5 +199,33 @@ impl DbManager {
         // For compatibility during refactor
         self.system_pool.clone()
     }
-}
 
+    /// Periodic cleanup of expired/revoked sessions and old security records.
+    /// Retention windows are configurable through environment variables.
+    pub fn run_housekeeping(&self) {
+        let Ok(conn) = self.get_system_conn() else { return };
+        let abs_ttl = 86_400i64;
+        let idle_timeout = std::env::var("FORTENLOG_SESSION_IDLE_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|v| *v >= 60 && *v <= abs_ttl)
+            .unwrap_or(7200);
+        let _ = conn.execute(
+            "DELETE FROM sessions WHERE is_revoked = 1 OR issued_at IS NULL OR issued_at <= unixepoch() - ?1 \
+             OR (last_active IS NOT NULL AND CAST(strftime('%s', last_active) AS INTEGER) <= unixepoch() - ?2)",
+            rusqlite::params![abs_ttl, idle_timeout],
+        );
+        let login_retention_days: i64 = std::env::var("FORTENLOG_LOGIN_HISTORY_RETENTION_DAYS")
+            .ok().and_then(|v| v.parse().ok()).filter(|v| *v >= 1).unwrap_or(90);
+        let _ = conn.execute(
+            "DELETE FROM login_history WHERE timestamp < datetime('now', '-' || ?1 || ' days')",
+            rusqlite::params![login_retention_days],
+        );
+        let audit_retention_days: i64 = std::env::var("FORTENLOG_AUDIT_RETENTION_DAYS")
+            .ok().and_then(|v| v.parse().ok()).filter(|v| *v >= 1).unwrap_or(365);
+        let _ = conn.execute(
+            "DELETE FROM audit_logs WHERE timestamp < datetime('now', '-' || ?1 || ' days')",
+            rusqlite::params![audit_retention_days],
+        );
+    }
+}

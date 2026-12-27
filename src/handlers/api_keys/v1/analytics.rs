@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::handlers::ingest::AppState;
 use crate::middleware::api_key::ApiKeyClaims;
-use super::{require_scope, check_project_access, clamp_limit};
+use super::{require_scope, require_any_scope, check_project_access, clamp_limit};
 use super::events::EventListParams;
 
 #[derive(Debug, Deserialize)]
@@ -119,7 +119,7 @@ pub async fn v1_get_analytics(
     axum::extract::Path(project_id): axum::extract::Path<String>,
     axum::extract::Query(params): axum::extract::Query<AnalyticsParams>,
 ) -> Result<Json<Value>, StatusCode> {
-    require_scope(&claims, "stats:read")?;
+    require_any_scope(&claims, &["analytics:read", "stats:read"])?;
     check_project_access(state.db_manager.clone(), &claims, project_id.clone()).await?;
 
     let pool = state.db_manager.get_project_pool(&project_id).map_err(|_| StatusCode::NOT_FOUND)?;
@@ -201,7 +201,7 @@ pub async fn v1_get_sessions(
     axum::extract::Path(project_id): axum::extract::Path<String>,
     axum::extract::Query(params): axum::extract::Query<EventListParams>,
 ) -> Result<Json<Value>, StatusCode> {
-    require_scope(&claims, "stats:read")?;
+    require_any_scope(&claims, &["sessions:read", "stats:read"])?;
     check_project_access(state.db_manager.clone(), &claims, project_id.clone()).await?;
 
     let limit = clamp_limit(params.limit);

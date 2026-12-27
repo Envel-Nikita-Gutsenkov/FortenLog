@@ -39,7 +39,7 @@ pub fn resolve_region(ip: &Option<String>) -> Option<String> {
 
 pub fn mask_os_paths(text: &str) -> String {
     let mut result = text.to_string();
-    
+
     // Mask Windows \Users\<Name>\
     let mut search_start = 0;
     while let Some(idx) = result[search_start..].find("\\Users\\") {
@@ -96,9 +96,9 @@ pub fn strip_volatile_analytics_fields(value: &mut Value) {
         for key in volatile_keys {
             map.remove(key);
         }
-        
+
         map.retain(|_, v| !v.is_null());
-        
+
         for v in map.values_mut() {
             strip_volatile_analytics_fields(v);
         }
@@ -121,7 +121,7 @@ mod tests {
 
         let mac_path = "Failed at /Users/AdminUser/Library/Application Support/";
         assert_eq!(mask_os_paths(mac_path), "Failed at /Users/***/Library/Application Support/");
-        
+
         let safe_path = "/var/log/syslog";
         assert_eq!(mask_os_paths(safe_path), "/var/log/syslog");
     }
@@ -198,30 +198,5 @@ pub fn normalize_os(os: Option<String>) -> Option<String> {
 }
 
 pub fn get_client_ip(headers: &axum::http::HeaderMap, socket_addr: &std::net::SocketAddr) -> String {
-    // 1. Check CF-Connecting-IP (Cloudflare)
-    if let Some(cf_ip) = headers.get("cf-connecting-ip").and_then(|v| v.to_str().ok()) {
-        if let Ok(ip) = cf_ip.trim().parse::<std::net::IpAddr>() {
-            return ip.to_string();
-        }
-    }
-
-    // 2. Check X-Real-IP
-    if let Some(real_ip) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
-        if let Ok(ip) = real_ip.trim().parse::<std::net::IpAddr>() {
-            return ip.to_string();
-        }
-    }
-
-    // 3. Check X-Forwarded-For
-    if let Some(forwarded_for) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-        if let Some(first_ip) = forwarded_for.split(',').next() {
-            if let Ok(ip) = first_ip.trim().parse::<std::net::IpAddr>() {
-                return ip.to_string();
-            }
-        }
-    }
-
-    // 4. Fallback to socket address
-    socket_addr.ip().to_string()
+    crate::middleware::client_ip::client_ip_from_parts(headers, Some(socket_addr.ip())).to_string()
 }
-

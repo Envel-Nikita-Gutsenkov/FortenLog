@@ -44,6 +44,43 @@ fn make_state(db_manager: Arc<DbManager>) -> Arc<AppState> {
     })
 }
 
+#[tokio::test]
+async fn admin_session_policy() {
+    use axum::{middleware::from_fn_with_state, routing::post};
+    use forten_log::{handlers::auth::login, middleware::auth::auth_middleware};
+    let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let db = Arc::new(DbManager::new(&dir).unwrap());
+    let conn = db.get_system_conn().unwrap();
+    let state = make_state(db.clone());
+    let paths = ["/api/system/settings", "/api/users", "/api/system/api-keys", "/api/settings/projects"];
+    let mut app = axum::Router::new().route("/api/system/login", post(login));
+    for path in paths {
+        app = app.route(path, get(|| async { StatusCode::OK }));
+    }
+    let app = app.layer(from_fn_with_state(state.clone(), auth_middleware)).with_state(state);
+    for path in paths {
+        let req = Request::get(path).body(Body::empty()).unwrap();
+        assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    }
+    let req = Request::post("/api/system/login").extension(ConnectInfo(addr()))
+        .header("Content-Type", "application/json")
+        .body(Body::from(r#"{"username":"missing","password":"wrong"}"#)).unwrap();
+    let response = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(!response.headers().contains_key("set-cookie"));
+    conn.execute_batch("INSERT INTO users(username,password_hash) VALUES ('alice','old'),('bob','other');
+        INSERT INTO sessions(id,username,issued_at) VALUES ('a','alice',unixepoch()),('b','alice',unixepoch()),('c','bob',unixepoch());
+        UPDATE users SET password_hash='new' WHERE username='alice';").unwrap();
+    let active: String = conn.query_row("SELECT group_concat(id) FROM sessions WHERE is_revoked=0", [], |r| r.get(0)).unwrap();
+    assert_eq!(active, "c");
+    for (header, value) in [("Cookie", "__Host-forten_sess=a"), ("Authorization", "Bearer b")] {
+        let req = Request::get(paths[0]).header(header, value).body(Body::empty()).unwrap();
+        assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    }
+    drop((conn, app, db));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Build a minimal v1 router with API key middleware attached.
 fn make_v1_app(state: Arc<AppState>) -> axum::Router {
     use axum::middleware::from_fn_with_state;
@@ -190,7 +227,7 @@ mod unit {
         assert!(ip_in_cidr("127.0.0.1",    "127.0.0.1"),      "exact match");
         assert!(!ip_in_cidr("127.0.0.2",   "127.0.0.1"),      "exact non-match");
         assert!(ip_in_cidr("1.2.3.4",      "0.0.0.0/0"),      "/0 = allow all");
-        
+
         // IPv6 tests
         assert!(ip_in_cidr("2001:db8::1",  "2001:db8::/32"),  "ipv6 should match /32");
         assert!(!ip_in_cidr("2001:db8::1", "2001:db9::/32"),  "ipv6 should not match");

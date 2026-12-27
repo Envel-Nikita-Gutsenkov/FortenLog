@@ -1,3 +1,5 @@
+import { escapeHtml, escapeAttr } from '../../utils.js';
+
 export async function configureWidgetModal({ widgetData, editingIndex, projectsList, selectProject, widgets, renderAllWidgets }) {
     const isEditing = widgetData !== null;
     const defaultWidget = {
@@ -36,12 +38,12 @@ export async function configureWidgetModal({ widgetData, editingIndex, projectsL
                     <h3>1. Query & Data Mapping</h3>
                     <div>
                         <label class="input-label">WIDGET TITLE</label>
-                        <input type="text" id="m-title" class="search-input" value="${w.title}" style="width: 100%;">
+                        <input type="text" id="m-title" class="search-input" value="${escapeAttr(w.title)}" style="width: 100%;">
                     </div>
                     <div>
                         <label class="input-label">PROJECT TARGET</label>
                         <select id="m-project" class="search-input" style="width: 100%;">
-                            ${projectsList.map(p => `<option value="${p.id}" ${p.id === w.projectId ? 'selected' : ''}>${p.name}</option>`).join('')}
+                            ${projectsList.map(p => `<option value="${escapeAttr(p.id)}" ${p.id === w.projectId ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('')}
                         </select>
                     </div>
                     <div>
@@ -61,7 +63,7 @@ export async function configureWidgetModal({ widgetData, editingIndex, projectsL
                     </div>
                     <div>
                         <label class="input-label">FORMULA (OPTIONAL, 'A' or 'x' represents count)</label>
-                        <input type="text" id="m-formula" class="search-input" value="${w.formula || ''}" placeholder="e.g. A * 5" style="width: 100%;">
+                        <input type="text" id="m-formula" class="search-input" value="${escapeAttr(w.formula || '')}" placeholder="e.g. A * 5" style="width: 100%;">
                     </div>
                     <div>
                         <label class="input-label">GROUP BY DIMENSION</label>
@@ -78,7 +80,7 @@ export async function configureWidgetModal({ widgetData, editingIndex, projectsL
                     </div>
                     <div id="m-custom-dimension-container" style="display: ${w.dimension.startsWith('custom:') ? 'block' : 'none'}; margin-top: 12px;">
                         <label class="input-label">CUSTOM PROPERTY KEY</label>
-                        <input type="text" id="m-custom-dimension" class="search-input" value="${w.dimension.startsWith('custom:') ? w.dimension.substring(7) : ''}" placeholder="e.g. selected_server_name" style="width: 100%;">
+                        <input type="text" id="m-custom-dimension" class="search-input" value="${escapeAttr(w.dimension.startsWith('custom:') ? w.dimension.substring(7) : '')}" placeholder="e.g. selected_server_name" style="width: 100%;">
                     </div>
                 </div>
 
@@ -135,11 +137,11 @@ export async function configureWidgetModal({ widgetData, editingIndex, projectsL
                     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
                         <div>
                             <label class="input-label">X-AXIS LABEL (OPTIONAL)</label>
-                            <input type="text" id="m-xlabel" class="search-input" value="${w.xAxisLabel || ''}" placeholder="e.g. Platform" style="width: 100%;">
+                            <input type="text" id="m-xlabel" class="search-input" value="${escapeAttr(w.xAxisLabel || '')}" placeholder="e.g. Platform" style="width: 100%;">
                         </div>
                         <div>
                             <label class="input-label">Y-AXIS LABEL (OPTIONAL)</label>
-                            <input type="text" id="m-ylabel" class="search-input" value="${w.yAxisLabel || ''}" placeholder="e.g. Hits" style="width: 100%;">
+                            <input type="text" id="m-ylabel" class="search-input" value="${escapeAttr(w.yAxisLabel || '')}" placeholder="e.g. Hits" style="width: 100%;">
                         </div>
                     </div>
                 </div>
@@ -190,13 +192,13 @@ export async function configureWidgetModal({ widgetData, editingIndex, projectsL
                         <option value="is_error" ${f.column === 'is_error' ? 'selected' : ''}>Is Error (is_error)</option>
                         <option value="custom" ${isCustom ? 'selected' : ''}>Custom Payload Property...</option>
                     </select>
-                    <input type="text" class="search-input filter-custom-key" placeholder="custom_property_name" value="${customKey}" style="display: ${isCustom ? 'block' : 'none'}; width: 100%; margin-top: 4px; height: 30px; font-size: 11px;">
+                    <input type="text" class="search-input filter-custom-key" placeholder="custom_property_name" value="${escapeAttr(customKey)}" style="display: ${isCustom ? 'block' : 'none'}; width: 100%; margin-top: 4px; height: 30px; font-size: 11px;">
                 </div>
                 <select class="search-input filter-op" style="width: 100px;">
                     <option value="eq" ${f.op === 'eq' ? 'selected' : ''}>Equals (=)</option>
                     <option value="neq" ${f.op === 'neq' ? 'selected' : ''}>Not Equals (!=)</option>
                 </select>
-                <input type="text" class="search-input filter-val" style="flex: 1;" value="${f.value}" placeholder="Value">
+                <input type="text" class="search-input filter-val" style="flex: 1;" value="${escapeAttr(f.value ?? '')}" placeholder="Value">
                 <button class="btn btn-sm btn-danger remove-flt" type="button">Remove</button>
             `;
             filterContainer.appendChild(row);

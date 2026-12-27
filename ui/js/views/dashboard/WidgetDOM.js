@@ -1,4 +1,97 @@
 import { api } from '../../api.js';
+import { escapeHtml, escapeAttr } from '../../utils.js';
+
+/**
+ * Safe arithmetic evaluator for widget formulas.
+ * Supports numbers, the variable A (the aggregated count), parentheses,
+ * unary +/-, and the operators + - * / % ^. No eval/new Function.
+ */
+export function evaluateFormula(formula, valueA) {
+    const src = String(formula ?? '');
+    let i = 0;
+
+    const skipWs = () => {
+        while (i < src.length && /\s/.test(src[i])) i++;
+    };
+
+    const parseExpression = () => {
+        let left = parseTerm();
+        skipWs();
+        while (i < src.length && (src[i] === '+' || src[i] === '-')) {
+            const op = src[i++];
+            const right = parseTerm();
+            left = op === '+' ? left + right : left - right;
+            skipWs();
+        }
+        return left;
+    };
+
+    const parseTerm = () => {
+        let left = parsePower();
+        skipWs();
+        while (i < src.length && (src[i] === '*' || src[i] === '/' || src[i] === '%')) {
+            const op = src[i++];
+            const right = parsePower();
+            if ((op === '/' || op === '%') && right === 0) throw new Error('Division by zero');
+            left = op === '*' ? left * right : op === '/' ? left / right : left % right;
+            skipWs();
+        }
+        return left;
+    };
+
+    const parsePower = () => {
+        const base = parseUnary();
+        skipWs();
+        if (i < src.length && src[i] === '^') {
+            i++;
+            return Math.pow(base, parsePower());
+        }
+        return base;
+    };
+
+    const parseUnary = () => {
+        skipWs();
+        if (i < src.length && (src[i] === '+' || src[i] === '-')) {
+            const op = src[i++];
+            const val = parseUnary();
+            return op === '-' ? -val : val;
+        }
+        return parsePrimary();
+    };
+
+    const parsePrimary = () => {
+        skipWs();
+        if (i >= src.length) throw new Error('Unexpected end of formula');
+        const ch = src[i];
+        if (ch === '(') {
+            i++;
+            const val = parseExpression();
+            skipWs();
+            if (src[i] !== ')') throw new Error('Unbalanced parenthesis');
+            i++;
+            return val;
+        }
+        if (ch === 'A' || ch === 'x' || ch === 'X') {
+            i++;
+            return Number(valueA) || 0;
+        }
+        if (/[0-9.]/.test(ch)) {
+            const match = /^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/.exec(src.slice(i));
+            if (!match) throw new Error('Invalid number');
+            i += match[0].length;
+            const num = Number(match[0]);
+            if (!Number.isFinite(num)) throw new Error('Invalid number');
+            return num;
+        }
+        throw new Error(`Unsupported character in formula: ${ch}`);
+    };
+
+    const result = parseExpression();
+    skipWs();
+    if (i !== src.length) throw new Error('Unexpected trailing characters in formula');
+    if (!Number.isFinite(result)) throw new Error('Formula result is not finite');
+    return result;
+}
 
 export async function buildWidgetDOM({ w, idx, grid, callbacks }) {
     const { editWidget, editJsonWidget, deleteWidget, swapWidgets, saveState, renderAllWidgets } = callbacks;
@@ -22,8 +115,8 @@ export async function buildWidgetDOM({ w, idx, grid, callbacks }) {
     card.innerHTML = `
         <div class="card-header widget-header" style="cursor: grab; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding: 10px 16px;">
             <div style="display: flex; align-items: center; gap: 8px;">
-                <span style="font-weight: bold; font-size: 14px; text-transform: uppercase; letter-spacing: 0.5px;">${w.title}</span>
-                <div class="info-tooltip" title="${formulaTooltip} | Metric: ${w.metric}" style="cursor: help; color: var(--accent); font-size: 12px; border: 1px solid var(--accent); border-radius: 50%; width: 18px; height: 18px; display: flex; align-items: center; justify-content: center; font-weight: bold;">?</div>
+                <span style="font-weight: bold; font-size: 14px; text-transform: uppercase; letter-spacing: 0.5px;">${escapeHtml(w.title)}</span>
+                <div class="info-tooltip" title="${escapeAttr(formulaTooltip)} | Metric: ${escapeAttr(w.metric)}" style="cursor: help; color: var(--accent); font-size: 12px; border: 1px solid var(--accent); border-radius: 50%; width: 18px; height: 18px; display: flex; align-items: center; justify-content: center; font-weight: bold;">?</div>
             </div>
             <div style="display: flex; gap: 6px; align-items: center;">
                 <button class="btn btn-sm" style="padding: 2px 8px; font-size: 11px;" id="${widgetId}-json">{ } JSON</button>
@@ -127,14 +220,12 @@ export async function buildWidgetDOM({ w, idx, grid, callbacks }) {
 
         let rawData = queryResponse || [];
         
-        // Custom Formula Engine (User requested Formula: A*5 feature)
+        // Custom Formula Engine (safe arithmetic parser, no eval)
         if (w.formula && w.formula.trim() !== '') {
             try {
-                let formulaStr = w.formula.replace(/A/g, 'x');
-                const compute = new Function('x', `return ${formulaStr};`);
                 rawData = rawData.map(item => ({
                     ...item,
-                    count: compute(item.count)
+                    count: evaluateFormula(w.formula, Number(item.count))
                 }));
             } catch(e) {
                 console.error("Formula error", e);
@@ -225,7 +316,7 @@ export async function buildWidgetDOM({ w, idx, grid, callbacks }) {
             parent.innerHTML = `
                 <div style="text-align: center; color: var(--error); padding: 20px;">
                     <p style="font-weight: bold; margin-bottom: 6px;">Data Ingestion Error</p>
-                    <p style="font-size: 11px; opacity: 0.85;">${err.message || 'Unable to connect to dynamic compiler'}</p>
+                    <p style="font-size: 11px; opacity: 0.85;">${escapeHtml(err.message || 'Unable to connect to dynamic compiler')}</p>
                 </div>
             `;
         }

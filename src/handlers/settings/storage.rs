@@ -42,7 +42,7 @@ pub async fn get_storage_stats(
 
                         let size = meta.len();
                         total_size += size;
-                        
+
                         let name = registered_projects.get(&id).cloned().unwrap_or_else(|| id.clone());
                         let mut event_count = 0;
                         if let Ok(pool) = db.get_project_pool(&id) {
@@ -88,6 +88,17 @@ pub async fn get_storage_stats(
     })))
 }
 
+fn valid_backup_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 200
+        && name.ends_with(".db")
+        && !name.contains("..")
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains('\0')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+}
+
 pub async fn create_backup(
     State(state): State<Arc<AppState>>,
     axum::Extension(claims): axum::Extension<Claims>,
@@ -96,16 +107,22 @@ pub async fn create_backup(
     if !claims.is_admin {
         return StatusCode::FORBIDDEN;
     }
+    let actor = claims.sub.clone();
     let db = Arc::clone(&state.db_manager);
+    let id_for_task = id.clone();
     let result = tokio::task::spawn_blocking(move || {
-        let conn = db.get_project_pool(&id).map_err(|_| StatusCode::NOT_FOUND)?.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let backup_path = format!("./data/backups/{}_{}.db", id, chrono::Utc::now().timestamp());
+        let conn = db.get_project_pool(&id_for_task).map_err(|_| StatusCode::NOT_FOUND)?.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let backup_path = format!("./data/backups/{}_{}.db", id_for_task, chrono::Utc::now().timestamp());
         std::fs::create_dir_all("./data/backups").map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        conn.execute("VACUUM INTO ?1", [backup_path]).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        Ok(StatusCode::OK)
+        conn.execute("VACUUM INTO ?1", [&backup_path]).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        Ok::<_, StatusCode>(StatusCode::OK)
     }).await;
-    
-    result.unwrap_or(Err(StatusCode::INTERNAL_SERVER_ERROR)).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+
+    let status = result.unwrap_or(Err(StatusCode::INTERNAL_SERVER_ERROR)).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    if status == StatusCode::OK {
+        crate::handlers::settings_audit::log_audit(state.db_manager.clone(), &actor, "CREATE_BACKUP", &format!("project={}", id)).await;
+    }
+    status
 }
 
 pub async fn create_system_backup(
@@ -115,16 +132,21 @@ pub async fn create_system_backup(
     if !claims.is_admin {
         return StatusCode::FORBIDDEN;
     }
+    let actor = claims.sub.clone();
     let db = Arc::clone(&state.db_manager);
     let result = tokio::task::spawn_blocking(move || {
         let conn = db.get_system_conn().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         let backup_path = format!("./data/backups/system_{}.db", chrono::Utc::now().timestamp());
         std::fs::create_dir_all("./data/backups").map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         conn.execute("VACUUM INTO ?1", [backup_path]).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        Ok(StatusCode::OK)
+        Ok::<_, StatusCode>(StatusCode::OK)
     }).await;
-    
-    result.unwrap_or(Err(StatusCode::INTERNAL_SERVER_ERROR)).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+
+    let status = result.unwrap_or(Err(StatusCode::INTERNAL_SERVER_ERROR)).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    if status == StatusCode::OK {
+        crate::handlers::settings_audit::log_audit(state.db_manager.clone(), &actor, "CREATE_SYSTEM_BACKUP", "system").await;
+    }
+    status
 }
 
 pub async fn vacuum_project(
@@ -141,7 +163,7 @@ pub async fn vacuum_project(
         conn.execute("VACUUM", []).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         Ok(StatusCode::OK)
     }).await;
-    
+
     result.unwrap_or(Err(StatusCode::INTERNAL_SERVER_ERROR)).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
@@ -158,7 +180,7 @@ pub async fn vacuum_all_databases(
         if let Ok(conn) = db.get_system_conn() {
             let _ = conn.execute("VACUUM", []);
         }
-        
+
         // 2. Vacuum project DBs
         let projects = if let Ok(conn) = db.get_system_conn() {
             if let Ok(mut stmt) = conn.prepare("SELECT id FROM projects") {
@@ -203,7 +225,7 @@ pub async fn list_system_backups(
                         let filename = entry.file_name().into_string().unwrap_or_default();
                         if filename.ends_with(".db") {
                             let size_bytes = meta.len();
-                            
+
                             let (backup_type, id_part, timestamp_part) = if filename.starts_with("system_") {
                                 let ts_str = filename.replace("system_", "").replace(".db", "");
                                 ("system".to_string(), "system".to_string(), ts_str)
@@ -218,7 +240,7 @@ pub async fn list_system_backups(
                                     ("unknown".to_string(), filename.clone(), "0".to_string())
                                 }
                             };
-                            
+
                             let timestamp = timestamp_part.parse::<i64>().unwrap_or(0);
                             let created_at = if timestamp > 0 {
                                 if let Some(dt) = chrono::DateTime::from_timestamp(timestamp, 0) {
@@ -261,7 +283,7 @@ pub async fn delete_system_backup(
     if !claims.is_admin {
         return StatusCode::FORBIDDEN;
     }
-    if filename.contains('/') || filename.contains('\\') || !filename.ends_with(".db") {
+    if !valid_backup_filename(&filename) {
         return StatusCode::BAD_REQUEST;
     }
     let path = format!("./data/backups/{}", filename);
@@ -269,8 +291,9 @@ pub async fn delete_system_backup(
     if result.is_ok() {
         let action_details = format!("Deleted backup snapshot: {}", filename);
         let db_manager_clone = Arc::clone(&state.db_manager);
+        let actor = claims.sub.clone();
         tokio::spawn(async move {
-            crate::handlers::settings_audit::log_audit(db_manager_clone, "admin", "DELETE_BACKUP", &action_details).await;
+            crate::handlers::settings_audit::log_audit(db_manager_clone, &actor, "DELETE_BACKUP", &action_details).await;
         });
         StatusCode::OK
     } else {
@@ -286,10 +309,11 @@ pub async fn restore_system_backup(
     if !claims.is_admin {
         return StatusCode::FORBIDDEN;
     }
-    if filename.contains('/') || filename.contains('\\') || !filename.ends_with(".db") {
+    if !valid_backup_filename(&filename) {
         return StatusCode::BAD_REQUEST;
     }
-    
+
+    let actor = claims.sub.clone();
     let db = Arc::clone(&state.db_manager);
     let filename_for_task = filename.clone();
     let result = tokio::task::spawn_blocking(move || {
@@ -301,10 +325,10 @@ pub async fn restore_system_backup(
         if filename_for_task.starts_with("system_") {
             let src = rusqlite::Connection::open(&backup_path).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
             let mut dest = db.get_system_conn().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-            
+
             let backup = rusqlite::backup::Backup::new(&src, &mut dest)
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-            
+
             backup.step(-1).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
             Ok(StatusCode::OK)
         } else {
@@ -314,6 +338,9 @@ pub async fn restore_system_backup(
                 return Err(StatusCode::BAD_REQUEST);
             }
             let project_id = parts[0..parts.len()-1].join("_");
+            if !crate::db::is_valid_project_id(&project_id) {
+                return Err(StatusCode::BAD_REQUEST);
+            }
 
             db.remove_project_resources(&project_id);
 
@@ -330,7 +357,7 @@ pub async fn restore_system_backup(
         let action_details = format!("Restored backup snapshot: {}", filename);
         let db_manager_clone = Arc::clone(&state.db_manager);
         tokio::spawn(async move {
-            crate::handlers::settings_audit::log_audit(db_manager_clone, "admin", "RESTORE_BACKUP", &action_details).await;
+            crate::handlers::settings_audit::log_audit(db_manager_clone, &actor, "RESTORE_BACKUP", &action_details).await;
         });
         code
     } else {

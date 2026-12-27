@@ -1,4 +1,5 @@
 import { api, refreshData } from '../api.js';
+import { escapeHtml, escapeAttr } from '../utils.js';
 
 export async function renderUsers(container) {
     container.innerHTML = `
@@ -8,7 +9,7 @@ export async function renderUsers(container) {
                     <h1>User Registry</h1>
                     <p>Manage access levels and platform permissions for your team.</p>
                 </div>
-                <button class="btn btn-primary" onclick="inviteUser()">+ Add User</button>
+                <button class="btn btn-primary" id="btn-invite-user">+ Add User</button>
             </div>
             <div id="users-list-container" style="display: flex; flex-direction: column; gap: 12px;">
                 <div class="spinner"></div>
@@ -16,19 +17,42 @@ export async function renderUsers(container) {
         </div>`;
 
     const list = container.querySelector('#users-list-container');
+    const inviteBtn = container.querySelector('#btn-invite-user');
+    if (inviteBtn) inviteBtn.onclick = () => window.inviteUser();
+
+    list.addEventListener('change', (e) => {
+        const sel = e.target.closest('.user-role-select');
+        if (!sel) return;
+        window.updateUserRole(sel.getAttribute('data-username'), sel.value);
+    });
+
+    list.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-user-action]');
+        if (!btn) return;
+        const username = btn.getAttribute('data-username') || '';
+        const action = btn.getAttribute('data-user-action');
+        if (action === 'projects') {
+            window.manageUserProjects(username, btn.getAttribute('data-allowed-projects') || '');
+        } else if (action === 'reset') {
+            window.resetUserPassword(username);
+        } else if (action === 'delete') {
+            window.deleteUser(username);
+        }
+    });
+
     const { data: users } = await api('/api/users');
     list.innerHTML = (users || []).map(u => `
         <div class="user-row-card" style="display: flex; align-items: center; padding: 20px 32px; gap: 24px; margin-bottom: 0;">
             <div class="user-info" style="display: flex; align-items: center; gap: 16px; flex: 1; min-width: 200px;">
-                <div class="user-avatar">${u.username.substring(0, 2).toUpperCase()}</div>
+                <div class="user-avatar">${escapeHtml(String(u.username || '').substring(0, 2).toUpperCase())}</div>
                 <div>
-                    <div class="font-bold text-accent" style="font-size: 16px;">${u.username}</div>
+                    <div class="font-bold text-accent" style="font-size: 16px;">${escapeHtml(u.username)}</div>
                     <div class="text-secondary" style="font-size: 12px;">Created on ${new Date(u.created_at || Date.now()).toLocaleDateString()}</div>
                 </div>
             </div>
             <div style="width: 150px; flex-shrink: 0;">
                 <div class="text-secondary" style="font-size: 10px; font-weight: 800; margin-bottom: 6px; letter-spacing: 0.1em;">ROLE <span class="tooltip" data-tooltip="Privilege level: Admin has full control, Member has read-only access.">?</span></div>
-                <select class="btn btn-sm" onchange="updateUserRole('${u.username}', this.value)" style="height: 32px; padding: 0 8px; width: 120px;">
+                <select class="btn btn-sm user-role-select" data-username="${escapeAttr(u.username)}" style="height: 32px; padding: 0 8px; width: 120px;">
                     <option value="user" ${u.role === 'user' ? 'selected' : ''}>MEMBER</option>
                     <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>ADMIN</option>
                 </select>
@@ -41,9 +65,9 @@ export async function renderUsers(container) {
                 </div>
             </div>
             <div style="width: 290px; flex-shrink: 0; display: flex; gap: 8px; justify-content: flex-end;">
-                ${u.role === 'user' ? `<button class="btn btn-sm" style="padding: 8px 16px; min-width: 85px;" onclick="manageUserProjects('${u.username}', '${u.allowed_projects || ''}')">Projects</button>` : `<div style="width: 85px;"></div>`}
-                <button class="btn btn-sm" style="padding: 8px 16px;" onclick="resetUserPassword('${u.username}')">Reset Pwd</button>
-                <button class="btn btn-sm btn-danger" style="padding: 8px 16px;" onclick="deleteUser('${u.username}')">Revoke</button>
+                ${u.role === 'user' ? `<button class="btn btn-sm" style="padding: 8px 16px; min-width: 85px;" data-user-action="projects" data-username="${escapeAttr(u.username)}" data-allowed-projects="${escapeAttr(u.allowed_projects || '')}">Projects</button>` : `<div style="width: 85px;"></div>`}
+                <button class="btn btn-sm" style="padding: 8px 16px;" data-user-action="reset" data-username="${escapeAttr(u.username)}">Reset Pwd</button>
+                <button class="btn btn-sm btn-danger" style="padding: 8px 16px;" data-user-action="delete" data-username="${escapeAttr(u.username)}">Revoke</button>
             </div>
         </div>`).join('') || '<div class="no-data">No users found.</div>';
 }
@@ -56,9 +80,9 @@ window.manageUserProjects = async (username, allowedProjectsStr) => {
         const isChecked = allowedList.includes(p.id) ? 'checked' : '';
         return `
             <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px; padding: 10px; background: var(--bg-sub); border: 1px solid var(--border); border-radius: 8px;">
-                <input type="checkbox" id="proj-check-${p.id}" data-id="${p.id}" ${isChecked} style="width: 18px; height: 18px; cursor: pointer;">
-                <label for="proj-check-${p.id}" style="font-size: 14px; font-weight: 700; cursor: pointer; flex: 1; text-align: left;">
-                    ${p.name} <span class="text-secondary" style="font-size: 12px; font-weight: 400;">(${p.id})</span>
+                <input type="checkbox" id="proj-check-${escapeAttr(p.id)}" data-id="${escapeAttr(p.id)}" ${isChecked} style="width: 18px; height: 18px; cursor: pointer;">
+                <label for="proj-check-${escapeAttr(p.id)}" style="font-size: 14px; font-weight: 700; cursor: pointer; flex: 1; text-align: left;">
+                    ${escapeHtml(p.name)} <span class="text-secondary" style="font-size: 12px; font-weight: 400;">(${escapeHtml(p.id)})</span>
                 </label>
             </div>
         `;
@@ -69,13 +93,13 @@ window.manageUserProjects = async (username, allowedProjectsStr) => {
             title: `Manage Project Access: ${username}`,
             html: `
                 <div style="display: flex; flex-direction: column; gap: 16px;">
-                    <p class="text-secondary" style="font-size: 13px; text-align: left;">Select the specific projects that <b>${username}</b> is authorized to access and view telemetry for.</p>
+                    <p class="text-secondary" style="font-size: 13px; text-align: left;">Select the specific projects that <b>${escapeHtml(username)}</b> is authorized to access and view telemetry for.</p>
                     <div style="max-height: 250px; overflow-y: auto; padding-right: 4px;">
                         ${checkboxesHtml}
                     </div>
                     <div style="display: flex; gap: 12px; margin-top: 24px;">
                         <button class="btn btn-primary" id="btn-save-user-projects" style="flex: 1; height: 44px;">Save Access</button>
-                        <button class="btn" onclick="closeModal()" style="flex: 1; height: 44px;">Cancel</button>
+                        <button class="btn" data-action="close-modal" style="flex: 1; height: 44px;">Cancel</button>
                     </div>
                 </div>
             `,
@@ -88,7 +112,7 @@ window.manageUserProjects = async (username, allowedProjectsStr) => {
                     
                     const allowed_projects = selected.join(',');
                     
-                    const { status } = await api(`/api/users/${username}/projects`, {
+                    const { status } = await api(`/api/users/${encodeURIComponent(username)}/projects`, {
                         method: 'PUT',
                         body: JSON.stringify({ allowed_projects })
                     });
@@ -128,7 +152,7 @@ window.inviteUser = () => {
                     </div>
                     <div style="display: flex; gap: 12px; margin-top: 24px;">
                         <button class="btn btn-primary" id="btn-create-user" style="flex: 1; height: 44px;">Create Identity</button>
-                        <button class="btn" onclick="closeModal()" style="flex: 1; height: 44px;">Cancel</button>
+                        <button class="btn" data-action="close-modal" style="flex: 1; height: 44px;">Cancel</button>
                     </div>
                 </div>
             `,
@@ -160,7 +184,7 @@ window.inviteUser = () => {
 
 window.deleteUser = async (username) => {
     if (confirm(`Revoke access for ${username}?`)) {
-        await api(`/api/users/${username}`, { method: 'DELETE' });
+        await api(`/api/users/${encodeURIComponent(username)}`, { method: 'DELETE' });
         await refreshData();
         renderUsers(document.getElementById('view-content'));
     }
@@ -169,7 +193,7 @@ window.deleteUser = async (username) => {
 window.resetUserPassword = async (username) => {
     const newPwd = prompt(`Enter new password for ${username}:`);
     if (newPwd) {
-        const res = await api(`/api/users/${username}/reset-password`, { method: 'POST', body: JSON.stringify({ new_password: newPwd }) });
+        const res = await api(`/api/users/${encodeURIComponent(username)}/reset-password`, { method: 'POST', body: JSON.stringify({ new_password: newPwd }) });
         if (res.status === 200) {
             alert('Password reset successful.');
         } else {
@@ -179,6 +203,6 @@ window.resetUserPassword = async (username) => {
 };
 
 window.updateUserRole = async (username, role) => {
-    await api(`/api/users/${username}/role`, { method: 'PUT', body: JSON.stringify({ role }) });
+    await api(`/api/users/${encodeURIComponent(username)}/role`, { method: 'PUT', body: JSON.stringify({ role }) });
     alert(`Role updated to ${role}.`);
 };

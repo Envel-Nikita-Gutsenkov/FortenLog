@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::handlers::ingest::AppState;
 use crate::handlers::auth::Claims;
+use super::key_status;
 
 /// GET /api/system/api-keys — admin only
 pub async fn list_api_keys(
@@ -21,24 +22,17 @@ pub async fn list_api_keys(
         let mut stmt = conn
             .prepare(
                 "SELECT id, name, key_prefix, owner, project_ids, scopes, allowed_ips,
-                        expires_at, last_used_at, created_at, is_revoked
+                        expires_at, last_used_at, created_at, is_revoked, description, created_by
                  FROM api_keys ORDER BY created_at DESC",
             )
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = chrono::Utc::now();
         let rows = stmt
             .query_map([], |row| {
                 let is_revoked: i32 = row.get(10)?;
                 let expires_at: Option<String> = row.get(7)?;
-
-                let status = if is_revoked == 1 {
-                    "revoked"
-                } else if expires_at.as_deref().map(|e| e < now.as_str()).unwrap_or(false) {
-                    "expired"
-                } else {
-                    "active"
-                };
+                let status = key_status(is_revoked, expires_at.as_deref(), now);
 
                 Ok(json!({
                     "id":          row.get::<_, String>(0)?,
@@ -54,8 +48,11 @@ pub async fn list_api_keys(
                     "allowed_ips": row.get::<_, Option<String>>(6)?
                         .and_then(|s| serde_json::from_str::<Value>(&s).ok()),
                     "expires_at":   expires_at,
+                    "permanent":    row.get::<_, Option<String>>(7)?.is_none(),
                     "last_used_at": row.get::<_, Option<String>>(8)?,
                     "created_at":   row.get::<_, String>(9)?,
+                    "created_by":   row.get::<_, Option<String>>(11)?,
+                    "description":  row.get::<_, Option<String>>(12)?,
                     "status":       status,
                 }))
             })

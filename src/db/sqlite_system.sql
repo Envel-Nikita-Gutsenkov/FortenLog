@@ -24,10 +24,18 @@ CREATE TABLE IF NOT EXISTS sessions (
     username TEXT NOT NULL,
     ip TEXT,
     user_agent TEXT,
+    issued_at INTEGER DEFAULT (unixepoch()),
     last_active TEXT DEFAULT CURRENT_TIMESTAMP,
     is_revoked INTEGER DEFAULT 0,
     FOREIGN KEY(username) REFERENCES users(username)
 );
+-- Applies to both self-service password changes and administrator resets.
+CREATE TRIGGER IF NOT EXISTS revoke_sessions_on_password_change
+AFTER UPDATE OF password_hash ON users
+WHEN NEW.password_hash IS NOT OLD.password_hash
+BEGIN
+    UPDATE sessions SET is_revoked = 1 WHERE username = OLD.username;
+END;
 CREATE TABLE IF NOT EXISTS login_history (
     id TEXT PRIMARY KEY,
     username TEXT NOT NULL,
@@ -100,6 +108,8 @@ CREATE TABLE IF NOT EXISTS api_keys (
     last_used_at TEXT,
     created_at   TEXT DEFAULT CURRENT_TIMESTAMP,
     is_revoked   INTEGER DEFAULT 0,
+    description  TEXT,
+    created_by   TEXT,
     FOREIGN KEY(owner) REFERENCES users(username)
 );
 CREATE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash);

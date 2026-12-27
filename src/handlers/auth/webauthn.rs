@@ -22,7 +22,7 @@ pub async fn webauthn_register_start(
     }
     // Simulate start_passkey_registration
     let user_unique_id = Uuid::new_v4();
-    
+
     Ok(Json(json!({
         "publicKey": {
             "rp": { "name": "FortenLog", "id": "localhost" },
@@ -56,9 +56,10 @@ pub async fn webauthn_register_finish(
         "type": "public-key",
         "mocked": true
     }).to_string();
-    
+
     let state_clone = state.clone();
     let sub_clone = claims.sub.clone();
+    let sub_clone_audit = claims.sub.clone();
 
     tokio::task::spawn_blocking(move || {
         let conn = state_clone.db_manager.get_system_conn().map_err(|e| {
@@ -73,6 +74,12 @@ pub async fn webauthn_register_finish(
             tracing::error!("Database Credential Insertion Error in webauthn_register_finish: {:?}", e);
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
+        crate::handlers::settings_audit::write_audit(
+            &state_clone.db_manager,
+            &sub_clone_audit,
+            "WEBAUTHN_REGISTER",
+            "passkey credential registered",
+        );
 
         Ok(StatusCode::OK)
     }).await.unwrap_or(Err(StatusCode::INTERNAL_SERVER_ERROR))
@@ -139,6 +146,7 @@ pub async fn webauthn_login_finish(
     let state_clone = state.clone();
     let username_clone = username.clone();
     let ip = client_ctx.ip.clone();
+    let ip_for_closure = ip.clone();
     let user_agent = client_ctx.user_agent.clone();
 
     let result = tokio::task::spawn_blocking(move || {
@@ -157,26 +165,29 @@ pub async fn webauthn_login_finish(
             return Err(StatusCode::UNAUTHORIZED);
         }
 
-        let session_id = uuid::Uuid::new_v4().to_string();
-        
-        conn.execute(
-            "INSERT INTO sessions (id, username, ip, user_agent) VALUES (?1, ?2, ?3, ?4)",
-            [&session_id, &username_clone, &ip, &user_agent]
-        ).map_err(|e| {
-            tracing::error!("Database Session Insertion Error in webauthn_login_finish: {:?}", e);
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
+        let session_secret = crate::handlers::auth::login::create_session(&conn, &username_clone, &ip_for_closure, &user_agent)
+            .map_err(|e| {
+                tracing::error!("Database Session Insertion Error in webauthn_login_finish: {:?}", e);
+                StatusCode::INTERNAL_SERVER_ERROR
+            })?;
 
-        Ok(session_id)
+        Ok(session_secret)
     }).await.unwrap_or(Err(StatusCode::INTERNAL_SERVER_ERROR));
 
     match result {
-        Ok(session_id) => {
+        Ok(session_secret) => {
+            tracing::info!("LOGIN_SUCCESS: user={} method=webauthn ip={}", username, crate::middleware::client_ip::mask_ip(&ip));
+            crate::handlers::settings_audit::write_audit(
+                &state.db_manager,
+                &username,
+                "LOGIN_SUCCESS",
+                &format!("method=webauthn ip={}", crate::middleware::client_ip::mask_ip(&ip)),
+            );
             let mut headers = axum::http::HeaderMap::new();
-            let cookie = format!("forten_sess={}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=86400", session_id);
+            let cookie = crate::handlers::auth::login::session_cookie_header(&session_secret, client_ctx.is_https);
             headers.insert(axum::http::header::SET_COOKIE, cookie.parse().unwrap());
 
-            (StatusCode::OK, headers, Json(json!({ "success": true, "token": session_id }))).into_response()
+            (StatusCode::OK, headers, Json(json!({ "success": true }))).into_response()
         }
         Err(status) => {
             let err_msg = if status == StatusCode::UNAUTHORIZED {

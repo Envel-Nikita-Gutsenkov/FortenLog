@@ -30,41 +30,41 @@
     <div class="layout" style="visibility: hidden; opacity: 0; transition: opacity 0.3s ease;">
         <div class="sidebar-primary">
             <div class="logo">F</div>
-            <div class="nav-icon active" id="nav-issues" onclick="navigate('issues')" title="Issues"><svg><use href="#icon-layers"></use></svg></div>
-            <div class="nav-icon" id="nav-analytics" onclick="navigate('analytics')" title="Analytics"><svg><use href="#icon-package"></use></svg></div>
-            <div class="nav-icon" id="nav-uptime" onclick="navigate('uptime')" title="Uptime"><svg><use href="#icon-activity"></use></svg></div>
-            <div class="nav-icon" id="nav-users" onclick="navigate('users')" title="Users"><svg><use href="#icon-users"></use></svg></div>
-            <div class="nav-icon" id="nav-settings" onclick="navigate('settings')" title="Settings"><svg><use href="#icon-settings"></use></svg></div>
+            <div class="nav-icon active" id="nav-issues" data-nav="issues" title="Issues"><svg><use href="#icon-layers"></use></svg></div>
+            <div class="nav-icon" id="nav-analytics" data-nav="analytics" title="Analytics"><svg><use href="#icon-package"></use></svg></div>
+            <div class="nav-icon" id="nav-uptime" data-nav="uptime" title="Uptime"><svg><use href="#icon-activity"></use></svg></div>
+            <div class="nav-icon" id="nav-users" data-nav="users" title="Users"><svg><use href="#icon-users"></use></svg></div>
+            <div class="nav-icon" id="nav-settings" data-nav="settings" title="Settings"><svg><use href="#icon-settings"></use></svg></div>
             <div style="margin-top: auto; padding-bottom: 32px; display: flex; flex-direction: column; align-items: center; gap: 24px;">
-                <div class="nav-icon" onclick="import('/js/auth.js').then(m => m.auth.logout())" title="Logout System" style="color: var(--error); opacity: 0.8;"><svg><use href="#icon-logout"></use></svg></div>
-                <div onclick="navigate('security_profile')" style="width: 40px; height: 40px; border-radius: 50%; background: var(--accent); display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 900; color: #fff; cursor: pointer; border: 2px solid rgba(255,255,255,0.1); box-shadow: 0 4px 12px rgba(108, 92, 231, 0.4);">NN</div>
+                <div class="nav-icon" id="nav-logout" data-action="logout" title="Logout System" style="color: var(--error); opacity: 0.8;"><svg><use href="#icon-logout"></use></svg></div>
+                <div id="nav-avatar" data-nav="security_profile" style="width: 40px; height: 40px; border-radius: 50%; background: var(--accent); display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 900; color: #fff; cursor: pointer; border: 2px solid rgba(255,255,255,0.1); box-shadow: 0 4px 12px rgba(108, 92, 231, 0.4);">NN</div>
             </div>
         </div>
 
         <div class="sidebar-secondary">
             <div class="sub-nav-section">
                 <div class="sub-nav-header">Analytics</div>
-                <div class="sub-nav-item active" id="subnav-issues" onclick="navigate('issues')">Issues <span id="issue-count-badge" class="badge">...</span></div>
-                <div class="sub-nav-item" id="subnav-analytics" onclick="navigate('analytics')">Overview Dashboard</div>
-                <div class="sub-nav-item" id="subnav-explore" onclick="navigate('explore')">Event Explorer</div>
-                <div class="sub-nav-item" id="subnav-dashboard-builder" onclick="navigate('dashboard_builder')">Custom Dashboards</div>
+                <div class="sub-nav-item active" id="subnav-issues" data-nav="issues">Issues <span id="issue-count-badge" class="badge">...</span></div>
+                <div class="sub-nav-item" id="subnav-analytics" data-nav="analytics">Overview Dashboard</div>
+                <div class="sub-nav-item" id="subnav-explore" data-nav="explore">Event Explorer</div>
+                <div class="sub-nav-item" id="subnav-dashboard-builder" data-nav="dashboard_builder">Custom Dashboards</div>
             </div>
 
             <div class="sub-nav-section">
                 <div class="sub-nav-header">Management</div>
-                <div class="sub-nav-item" id="subnav-projects" onclick="navigate('projects')">Project Registry</div>
-                <div class="sub-nav-item" id="subnav-storage" onclick="navigate('storage')">Storage & Backups</div>
-                <div class="sub-nav-item" id="subnav-users" onclick="navigate('users')">User Registry</div>
+                <div class="sub-nav-item" id="subnav-projects" data-nav="projects">Project Registry</div>
+                <div class="sub-nav-item" id="subnav-storage" data-nav="storage">Storage & Backups</div>
+                <div class="sub-nav-item" id="subnav-users" data-nav="users">User Registry</div>
             </div>
             
             <div class="sub-nav-section">
                 <div class="sub-nav-header">Infrastructure</div>
-                <div class="sub-nav-item" id="subnav-uptime" onclick="navigate('uptime')">Uptime Monitors</div>
-                <div class="sub-nav-item" id="subnav-audit" onclick="navigate('audit')">Global Audit Log</div>
-                <div class="sub-nav-item" id="subnav-docs" onclick="navigate('docs')">Documentation</div>
-                <div class="sub-nav-item" id="subnav-settings" onclick="navigate('settings')">Server Settings</div>
-                <div class="sub-nav-item" id="subnav-performance" onclick="navigate('performance')">System Diagnostics</div>
-                <div class="sub-nav-item" id="subnav-api_keys" onclick="navigate('api_keys')">API Keys</div>
+                <div class="sub-nav-item" id="subnav-uptime" data-nav="uptime">Uptime Monitors</div>
+                <div class="sub-nav-item" id="subnav-audit" data-nav="audit">Global Audit Log</div>
+                <div class="sub-nav-item" id="subnav-docs" data-nav="docs">Documentation</div>
+                <div class="sub-nav-item" id="subnav-settings" data-nav="settings">Server Settings</div>
+                <div class="sub-nav-item" id="subnav-performance" data-nav="performance">System Diagnostics</div>
+                <div class="sub-nav-item" id="subnav-api_keys" data-nav="api_keys">API Keys</div>
             </div>
 
             <div class="sub-nav-section" id="sidebar-saved-views-section" style="display: none; border-top: 1px solid var(--border); margin-top: 15px; padding-top: 15px;">
@@ -92,9 +92,9 @@
                     </div>
                 </div>
                 <div style="margin-left: auto; display: flex; gap: 10px; align-items: center;">
-                    <button class="btn" id="header-export-btn" onclick="exportData()" title="Export Data"><svg style="width: 14px; height: 14px;"><use href="#icon-download"></use></svg></button>
-                    <button class="btn" onclick="refreshData()"><svg style="width: 14px; height: 14px;"><use href="#icon-refresh"></use></svg></button>
-                    <button class="btn" onclick="toggleTheme()"><svg id="theme-icon" style="width: 14px; height: 14px;"><use href="#icon-moon"></use></svg></button>
+                    <button class="btn" id="header-export-btn" data-action="export-data" title="Export Data"><svg style="width: 14px; height: 14px;"><use href="#icon-download"></use></svg></button>
+                    <button class="btn" id="header-refresh-btn" data-action="refresh-data"><svg style="width: 14px; height: 14px;"><use href="#icon-refresh"></use></svg></button>
+                    <button class="btn" id="theme-toggle-btn" data-action="toggle-theme"><svg id="theme-icon" style="width: 14px; height: 14px;"><use href="#icon-moon"></use></svg></button>
                     <button class="btn btn-primary" id="btn-save-view-global">Save View</button>
                 </div>
             </div>
@@ -110,7 +110,7 @@
     <script src="/js/chart.js"></script>
     <script type="module" src="/js/app.js"></script>
     <!-- Global Modal Infrastructure -->
-    <div id="modal-overlay" class="modal-overlay" onclick="if(event.target === this) closeModal()">
+    <div id="modal-overlay" class="modal-overlay">
         <div id="modal-content" class="modal-content">
             <!-- Dynamic content injected by app.js -->
         </div>

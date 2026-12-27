@@ -1,4 +1,5 @@
 import { api } from '../api.js';
+import { escapeHtml } from '../utils.js';
 
 let updateInterval = null;
 
@@ -421,8 +422,8 @@ export async function renderPerformance(container) {
             const timeStr = new Date(e.timestamp).toLocaleString();
             return `
                 <tr class="issue-row">
-                    <td style="padding: 12px 16px; text-align: center; font-family: 'Roboto Mono', monospace; font-size: 11px; color: var(--text-secondary);">${e.id}</td>
-                    <td style="padding: 12px 16px; font-weight: 600; font-size: 12px;">${timeStr}</td>
+                    <td style="padding: 12px 16px; text-align: center; font-family: 'Roboto Mono', monospace; font-size: 11px; color: var(--text-secondary);">${escapeHtml(e.id)}</td>
+                    <td style="padding: 12px 16px; font-weight: 600; font-size: 12px;">${escapeHtml(timeStr)}</td>
                     <td style="padding: 12px 16px;">
                         <span class="badge" style="background: rgba(108, 92, 231, 0.15); color: var(--accent); border: 1px solid rgba(108, 92, 231, 0.3); padding: 4px 8px; border-radius: 6px; font-family: 'Roboto Mono', monospace; font-size: 11px;">
                             ${escapeHtml(e.component)}
@@ -437,11 +438,6 @@ export async function renderPerformance(container) {
                 </tr>
             `;
         }).join('');
-    }
-
-    function escapeHtml(str) {
-        if (!str) return '';
-        return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
     }
 
     async function loadToggleState() {

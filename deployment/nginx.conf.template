@@ -10,32 +10,46 @@ events {
 http {
     include /etc/nginx/mime.types;
     default_type application/octet-stream;
-    
-    log_format main '$remote_addr - $remote_user [$time_local] "$request" '
-                    '$status $body_bytes_sent "$http_referer" '
-                    '"$http_user_agent" "$http_x_forwarded_for"';
-                    
+
+    server_tokens off;
+
+    # Do not log query strings: Sentry SDKs send sentry_key in the query string.
+    # Nginx never logs Authorization/Cookie headers by default.
+    log_format main '$remote_addr - $remote_user [$time_local] "$request_method $uri $server_protocol" '
+                    '$status $body_bytes_sent rt=$request_time "$http_user_agent"';
+
     access_log /var/log/nginx/access.log main;
-    
+
     sendfile on;
     keepalive_timeout 65;
-    
+    client_max_body_size 50M;
+    client_body_timeout 30s;
+    client_header_timeout 15s;
+    send_timeout 60s;
+
     # Gzip Compression
     gzip on;
-    gzip_types text/plain text/css application/json application/javascript text/xml application/xml;
-    
-    # Rate Limiting for Ingestion APIs (Prevents DB abuse / DDOS)
+    gzip_vary on;
+    gzip_min_length 1024;
+    gzip_types text/plain text/css application/json application/javascript text/xml application/xml image/svg+xml;
+
+    # Separate rate limit zones: ingestion is intentionally generous and is never
+    # governed by the restrictive admin login/API zones.
     limit_req_zone $binary_remote_addr zone=ingest_limit:10m rate=120r/s;
+    limit_req_zone $binary_remote_addr zone=admin_login_limit:10m rate=10r/m;
+    limit_req_zone $binary_remote_addr zone=admin_api_limit:10m rate=30r/s;
+    limit_req_zone $binary_remote_addr zone=api_v1_limit:10m rate=60r/s;
+    limit_req_status 429;
 
     server {
         listen 80;
         server_name ${DOMAIN};
-        
+
         # Let's Encrypt webroot challenge path
-        location /.well-known/acme-challenge/ {
+        location ^~ /.well-known/acme-challenge/ {
             root /var/www/certbot;
         }
-        
+
         # Redirect all HTTP requests to HTTPS
         location / {
             return 301 https://$host$request_uri;
@@ -43,60 +57,107 @@ http {
     }
 
     server {
-        listen 443 ssl http2;
+        listen 443 ssl;
+        # Requires Nginx >= 1.25.1 (current nginx:alpine).
+        http2 on;
         server_name ${DOMAIN};
-        
+
         # SSL Certificates
         ssl_certificate /etc/letsencrypt/live/${DOMAIN}/fullchain.pem;
         ssl_certificate_key /etc/letsencrypt/live/${DOMAIN}/privkey.pem;
-        
-        # Modern SSL configurations
+
+        # Modern TLS configuration
         ssl_protocols TLSv1.2 TLSv1.3;
-        ssl_prefer_server_ciphers on;
-        ssl_ciphers 'ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384';
-        
-        # High Security Headers
-        add_header Strict-Transport-Security "max-age=63072000; includeSubDomains; preload" always;
-        add_header X-Frame-Options "DENY" always;
-        add_header X-Content-Type-Options "nosniff" always;
-        add_header X-XSS-Protection "1; mode=block" always;
-        add_header Content-Security-Policy "default-src 'self' 'unsafe-inline' 'unsafe-eval' data:; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ws: wss:;" always;
-        
-        # Reverse Proxy to FortenLog Server container
+        ssl_prefer_server_ciphers off;
+        ssl_ciphers 'ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305';
+        ssl_session_cache shared:SSL:10m;
+        ssl_session_timeout 1d;
+        ssl_session_tickets off;
+
+        # Security headers (CSP, HSTS, X-Content-Type-Options, X-Frame-Options,
+        # Permissions-Policy, Referrer-Policy) are emitted by the application.
+        # Do not duplicate them here: that would risk a weaker/conflicting CSP,
+        # and HSTS must only appear on HTTPS (the app checks X-Forwarded-Proto).
+
+        # Default proxy headers for all locations below. $http_host preserves the
+        # client-visible port for Origin/Host checks, including custom ports.
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Port $server_port;
+        proxy_connect_timeout 5s;
+        proxy_send_timeout 60s;
+        proxy_read_timeout 60s;
+
+        # Deny direct access to sensitive files/directories (still serve .well-known).
+        location ~ /\.(?!well-known/) {
+            return 404;
+        }
+        location ~* \.(db|db-wal|db-shm|sqlite|sqlite3|bak|backup|tar|tgz|gz|zip)$ {
+            return 404;
+        }
+        location ~* ^/(backups?|data|\.git|\.agent)(/|$) {
+            return 404;
+        }
+
+        # Public health check, exempt from the admin allowlist and rate limits.
+        location = /api/system/health {
+            access_log off;
+            client_max_body_size 1k;
+            proxy_pass http://fortenlog:3000;
+        }
+
+        # Admin login / WebAuthn login: strict brute-force rate limit.
+        # Optional admin IP/CIDR allowlist fragments (empty directory = disabled).
+        location ~ ^/api/system/(login|webauthn/login/(start|finish))/?$ {
+            include /etc/nginx/fortenlog-admin.d/*.conf;
+            limit_req zone=admin_login_limit burst=5 nodelay;
+            client_max_body_size 8k;
+            proxy_pass http://fortenlog:3000;
+        }
+
+        # Admin system API (/api/system/*): admin rate limit and optional allowlist.
+        location /api/system/ {
+            include /etc/nginx/fortenlog-admin.d/*.conf;
+            limit_req zone=admin_api_limit burst=60 nodelay;
+            client_max_body_size 10M;
+            proxy_pass http://fortenlog:3000;
+        }
+
+        # Sentry SDK envelope ingestion (public; no admin allowlist).
+        location ~ ^/api/(?!system/)[^/]+/(envelope|store|batch)/?$ {
+            limit_req zone=ingest_limit burst=200 nodelay;
+            client_max_body_size 10M;
+            proxy_pass http://fortenlog:3000;
+        }
+
+        # PostHog capture/batch ingestion (public; no admin allowlist).
+        location ~ ^/(capture|batch)/?$ {
+            limit_req zone=ingest_limit burst=200 nodelay;
+            client_max_body_size 10M;
+            proxy_pass http://fortenlog:3000;
+        }
+
+        # REST API v1 (Bearer API tokens): separate generous rate limit.
+        location ^~ /v1/ {
+            limit_req zone=api_v1_limit burst=120 nodelay;
+            client_max_body_size 10M;
+            proxy_pass http://fortenlog:3000;
+        }
+
+        # Remaining admin / dashboard API endpoints.
+        location /api/ {
+            limit_req zone=admin_api_limit burst=60 nodelay;
+            client_max_body_size 10M;
+            proxy_pass http://fortenlog:3000;
+        }
+
+        # UI and static assets.
         location / {
             proxy_pass http://fortenlog:3000;
-            proxy_http_version 1.1;
-            proxy_set_header Upgrade $http_upgrade;
-            proxy_set_header Connection "upgrade";
-            proxy_set_header Host $host;
-            proxy_set_header X-Real-IP $remote_addr;
-            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto $scheme;
-            
-            client_max_body_size 50M;
-        }
-        
-        # Apply Rate Limiting to Ingestion Routes
-        location /api/ {
-            limit_req zone=ingest_limit burst=200 nodelay;
-            proxy_pass http://fortenlog:3000;
-            proxy_http_version 1.1;
-            proxy_set_header Host $host;
-            proxy_set_header X-Real-IP $remote_addr;
-            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto $scheme;
-            client_max_body_size 10M;
-        }
-        
-        location /capture/ {
-            limit_req zone=ingest_limit burst=200 nodelay;
-            proxy_pass http://fortenlog:3000;
-            proxy_http_version 1.1;
-            proxy_set_header Host $host;
-            proxy_set_header X-Real-IP $remote_addr;
-            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto $scheme;
-            client_max_body_size 10M;
         }
     }
 }

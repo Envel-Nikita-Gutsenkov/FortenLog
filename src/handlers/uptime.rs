@@ -78,7 +78,7 @@ pub async fn list_monitors(
                 project_id: row.get(5)?,
             })
         }).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        
+
         let mut result = Vec::new();
         for row in rows {
             if let Ok(m) = row {
@@ -123,15 +123,26 @@ pub async fn create_monitor(
     }
 
     let db = Arc::clone(&state.db_manager);
+    if let Err(reason) = crate::outbound::validate_outbound_url(&payload.url) {
+        tracing::warn!("[SECURITY] Rejected uptime monitor URL: {}", reason);
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let name_len = payload.name.trim().len();
+    if name_len == 0 || name_len > 128 {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    if !crate::handlers::auth::check_project_access(&state, &claims, &payload.project_id).await {
+        return Err(StatusCode::FORBIDDEN);
+    }
     let id = Uuid::new_v4().to_string();
-    let interval = payload.interval_secs.unwrap_or(60);
+    let interval = payload.interval_secs.unwrap_or(60).clamp(10, 86_400);
     let project_id = payload.project_id;
-    
+
     tokio::task::spawn_blocking(move || {
         let conn = db.get_system_conn().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         conn.execute(
             "INSERT INTO uptime_monitors (id, project_id, name, url, interval_secs) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![id, project_id, payload.name, payload.url, interval],
+            params![id, project_id, payload.name.trim(), payload.url.trim(), interval],
         ).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         Ok::<_, StatusCode>(StatusCode::CREATED)
     }).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -154,23 +165,43 @@ pub async fn delete_monitor(
             tracing::error!("Database Connection Error: {:?}", e);
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
-        
+
         // Delete child logs first to avoid Foreign Key constraint violations
         let _ = conn.execute("DELETE FROM uptime_logs WHERE monitor_id = ?1", [&id]);
-        
+
         conn.execute("DELETE FROM uptime_monitors WHERE id = ?1", [&id]).map_err(|e| {
             tracing::error!("Failed to delete uptime monitor: {:?}", e);
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
-        
+
         Ok::<_, StatusCode>(StatusCode::OK)
     }).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
 }
 
 pub async fn get_monitor_logs(
     State(state): State<Arc<AppState>>,
+    axum::Extension(claims): axum::Extension<Claims>,
     Path(id): Path<String>,
 ) -> Result<Json<Vec<MonitorLog>>, StatusCode> {
+    // Verify monitor ownership via its project before returning logs.
+    let db = Arc::clone(&state.db_manager);
+    let id_check = id.clone();
+    let project_id: Option<String> = tokio::task::spawn_blocking(move || {
+        let conn = db.get_system_conn().ok()?;
+        conn.query_row("SELECT project_id FROM uptime_monitors WHERE id = ?1", [&id_check], |r| r.get::<_, Option<String>>(0)).ok().flatten()
+    }).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    match project_id {
+        Some(pid) => {
+            if !crate::handlers::auth::check_project_access(&state, &claims, &pid).await {
+                return Err(StatusCode::NOT_FOUND);
+            }
+        }
+        None => {
+            if !claims.is_admin {
+                return Err(StatusCode::NOT_FOUND);
+            }
+        }
+    }
     let db = Arc::clone(&state.db_manager);
     let logs = tokio::task::spawn_blocking(move || {
         let conn = db.get_system_conn().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -185,7 +216,7 @@ pub async fn get_monitor_logs(
                 is_up: row.get::<_, i32>(3)? != 0,
             })
         }).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        
+
         let mut result = Vec::new();
         for row in rows {
             if let Ok(l) = row { result.push(l); }
@@ -197,11 +228,6 @@ pub async fn get_monitor_logs(
 }
 
 pub async fn uptime_worker(db_manager: Arc<crate::db::DbManager>) {
-    let client = reqwest::Client::builder()
-        .user_agent("FortenLog-Uptime-Bot/1.0")
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
-
     loop {
         let db = Arc::clone(&db_manager);
         let monitors = tokio::task::spawn_blocking(move || {
@@ -223,16 +249,15 @@ pub async fn uptime_worker(db_manager: Arc<crate::db::DbManager>) {
 
         // Spawn checks in parallel to avoid sequential blocking & slow timeouts
         for (id, name, url, old_status) in monitors {
-            let client = client.clone();
             let db_manager = Arc::clone(&db_manager);
-            
+
             tokio::spawn(async move {
-                let start = std::time::Instant::now();
-                let res = client.get(&url).timeout(std::time::Duration::from_secs(10)).send().await;
-                let latency = start.elapsed().as_millis() as i64;
-                
+                let started = std::time::Instant::now();
+                let res = crate::outbound::monitored_get(&url).await;
+                let latency = started.elapsed().as_millis() as i64;
+
                 let (is_up, status_code) = match res {
-                    Ok(resp) => (resp.status().is_success(), resp.status().as_u16() as i64),
+                    Ok((code, _latency)) => (code >= 200 && code < 300, code as i64),
                     Err(_) => (false, 0),
                 };
 
@@ -256,12 +281,12 @@ pub async fn uptime_worker(db_manager: Arc<crate::db::DbManager>) {
                 let _ = tokio::task::spawn_blocking(move || {
                     if let Ok(conn) = db_manager.get_system_conn() {
                         let _ = conn.execute("CREATE TABLE IF NOT EXISTS uptime_logs (monitor_id TEXT, timestamp TEXT DEFAULT CURRENT_TIMESTAMP, latency_ms INTEGER, status_code INTEGER, is_up INTEGER)", []);
-                        
+
                         // Smart logging logic:
                         // Always write failed (down) checks.
                         // For successful (up) checks, only write a baseline telemetry log if at least 15 minutes have passed since the last baseline log.
                         let mut write_log = true;
-                        
+
                         if is_up {
                             if let Ok(mut exists_stmt) = conn.prepare(
                                 "SELECT 1 FROM uptime_logs WHERE monitor_id = ?1 AND is_up = 1 AND timestamp >= datetime('now', '-15 minutes') LIMIT 1"
@@ -281,7 +306,7 @@ pub async fn uptime_worker(db_manager: Arc<crate::db::DbManager>) {
                         }
 
                         let _ = conn.execute("UPDATE uptime_monitors SET status = ?1 WHERE id = ?2", [status, &id]);
-                        
+
                         // Smart Retention Pruning: Delete all logs older than 30 days (1 month) to save space and resources
                         let _ = conn.execute(
                             "DELETE FROM uptime_logs WHERE timestamp < datetime('now', '-30 days')",
@@ -291,7 +316,7 @@ pub async fn uptime_worker(db_manager: Arc<crate::db::DbManager>) {
                 }).await;
             });
         }
-        
+
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
     }
 }

@@ -1,5 +1,6 @@
 import { store } from '../store.js';
 import { api, refreshData } from '../api.js';
+import { escapeHtml, escapeAttr } from '../utils.js';
 
 function getOutageIncidents(logs) {
     const incidents = [];
@@ -49,7 +50,7 @@ export function renderUptime(container) {
                     <h1>Uptime Monitoring</h1>
                     <p>Track availability, latency history, and performance of critical endpoints in real-time.</p>
                 </div>
-                <button class="btn btn-primary" onclick="openAddMonitorModal()">+ Add Monitor</button>
+                <button class="btn btn-primary" id="btn-add-monitor">+ Add Monitor</button>
             </div>
 
             ${monitors.length === 0 ? `
@@ -64,7 +65,7 @@ export function renderUptime(container) {
                         <thead>
                             <tr>
                                 <th style="width: 40px; padding: 16px 24px;">
-                                    <input type="checkbox" id="uptime-header-checkbox" onchange="window.toggleAllUptimeCheckbox(this)" style="cursor: pointer; width: 16px; height: 16px;">
+                                    <input type="checkbox" id="uptime-header-checkbox" style="cursor: pointer; width: 16px; height: 16px;">
                                 </th>
                                 <th style="width: 320px;">Name</th>
                                 <th style="width: 280px;">Last Issue</th>
@@ -81,17 +82,17 @@ export function renderUptime(container) {
                                 const isExpanded = window.expandedUptimeMonitors.includes(m.id);
                                 
                                 return `
-                                    <tr id="row-${m.id}" onclick="toggleMonitorExpand('${m.id}')" style="cursor: pointer; transition: background 0.2s;" onmouseover="this.style.background='rgba(255,255,255,0.02)'" onmouseout="this.style.background=''">
-                                        <td style="padding: 16px 24px; vertical-align: middle;" onclick="event.stopPropagation();">
-                                            <input type="checkbox" data-id="${m.id}" onchange="window.updateUptimeSelection()" style="cursor: pointer; width: 16px; height: 16px;">
+                                    <tr id="row-${escapeAttr(m.id)}" class="uptime-monitor-row" data-monitor-id="${escapeAttr(m.id)}" style="cursor: pointer; transition: background 0.2s;">
+                                        <td style="padding: 16px 24px; vertical-align: middle;">
+                                            <input type="checkbox" class="uptime-select-checkbox" data-id="${escapeAttr(m.id)}" style="cursor: pointer; width: 16px; height: 16px;">
                                         </td>
                                         <td style="vertical-align: middle;">
-                                            <div style="font-weight: 800; font-size: 14px; color: var(--text-primary);">${m.name}</div>
+                                            <div style="font-weight: 800; font-size: 14px; color: var(--text-primary);">${escapeHtml(m.name)}</div>
                                             <div style="display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 11px; margin-top: 4px; font-weight: 600;">
                                                 <span style="display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; border-radius: 3px; background: ${isUp ? 'rgba(0,184,148,0.1)' : (isDown ? 'rgba(230,57,70,0.1)' : 'rgba(255,255,255,0.05)')}; color: ${isUp ? '#00b894' : (isDown ? '#e63946' : 'var(--text-secondary)')}; font-size: 9px;">■</span>
                                                 <span>http</span>
                                                 <span style="opacity: 0.5;">|</span>
-                                                <span style="font-family: 'Roboto Mono', monospace; font-size: 10px;">${m.url}</span>
+                                                <span style="font-family: 'Roboto Mono', monospace; font-size: 10px;">${escapeHtml(m.url)}</span>
                                                 <span style="opacity: 0.5;">|</span>
                                                 <span>Every ${m.interval_secs / 60 || 1} min</span>
                                             </div>
@@ -100,7 +101,7 @@ export function renderUptime(container) {
                                             <div style="display: flex; align-items: center; gap: 8px;">
                                                 <span style="font-size: 13px;">${isUp ? '🟢' : (isDown ? '🚨' : '🟡')}</span>
                                                 <span style="font-weight: 800; font-size: 12px; color: ${isUp ? 'var(--text-primary)' : (isDown ? 'var(--error)' : 'var(--text-secondary)')};">
-                                                    ${isUp ? 'Operational status' : (isDown ? 'Downtime detected for ' + m.url : 'Initializing monitor...')}
+                                                    ${isUp ? 'Operational status' : (isDown ? 'Downtime detected for ' + escapeHtml(m.url) : 'Initializing monitor...')}
                                                 </span>
                                             </div>
                                             <div style="font-size: 11px; color: var(--text-secondary); margin-top: 4px; font-weight: 600; padding-left: 21px;">
@@ -114,7 +115,7 @@ export function renderUptime(container) {
                                                 <div style="display: flex; justify-content: space-between; width: 100%; max-width: 320px; font-size: 9px; color: var(--text-secondary); font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase;">
                                                     <span>24h ago</span>
                                                     <span>12h ago</span>
-                                                    <span style="color: var(--accent); font-weight: 900;" id="chevron-${m.id}">${isExpanded ? '«' : '»'}</span>
+                                                    <span style="color: var(--accent); font-weight: 900;" id="chevron-${escapeAttr(m.id)}">${isExpanded ? '«' : '»'}</span>
                                                 </div>
                                                 <div style="display: flex; gap: 2px; width: 100%; max-width: 320px; height: 28px; background: rgba(0, 0, 0, 0.15); padding: 3px; border-radius: 6px; border: 1px solid var(--border); box-sizing: border-box; align-items: center;">
                                                     ${Array.from({ length: 42 }).map((_, idx) => {
@@ -139,7 +140,7 @@ export function renderUptime(container) {
                                                     }).join('')}
                                                 </div>
                                                 <div style="display: flex; justify-content: space-between; width: 100%; max-width: 320px; font-size: 10px; color: var(--text-secondary); font-weight: 800; margin-top: 2px;">
-                                                    <span style="cursor: pointer; color: var(--error);" onclick="event.stopPropagation(); deleteMonitor('${m.id}')">Delete Monitor</span>
+                                                    <span style="cursor: pointer; color: var(--error);" data-uptime-action="delete" data-monitor-id="${escapeAttr(m.id)}">Delete Monitor</span>
                                                     <span>AVG: ${isPending ? '—' : '42ms'}</span>
                                                 </div>
                                             </div>
@@ -157,10 +158,41 @@ export function renderUptime(container) {
         <div id="uptime-bulk-bar" style="position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%) translateY(100px); background: rgba(18, 18, 22, 0.95); border: 1px solid var(--border); box-shadow: 0 10px 30px rgba(0,0,0,0.5); padding: 12px 24px; border-radius: 99px; display: flex; align-items: center; gap: 16px; z-index: 1000; transition: all 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275); opacity: 0; pointer-events: none;">
             <span style="font-size: 13px; font-weight: 700; color: var(--text-primary);"><span id="uptime-bulk-count" style="color: var(--accent); font-weight: 800;">0</span> monitors selected</span>
             <div style="width: 1px; height: 16px; background: var(--border);"></div>
-            <button class="btn btn-sm" onclick="window.bulkDeleteMonitors()" style="background: var(--error); border-radius: 20px; font-weight: 800; padding: 6px 16px; color: white; border: none; cursor: pointer;">Delete Selected</button>
-            <button class="btn btn-sm" onclick="window.clearUptimeSelection()" style="background: transparent; border: none; font-weight: 700; color: var(--text-secondary); cursor: pointer;">Cancel</button>
+            <button class="btn btn-sm" data-uptime-action="bulk-delete" style="background: var(--error); border-radius: 20px; font-weight: 800; padding: 6px 16px; color: white; border: none; cursor: pointer;">Delete Selected</button>
+            <button class="btn btn-sm" data-uptime-action="clear-selection" style="background: transparent; border: none; font-weight: 700; color: var(--text-secondary); cursor: pointer;">Cancel</button>
         </div>
     `;
+
+    const addBtn = container.querySelector('#btn-add-monitor');
+    if (addBtn) addBtn.addEventListener('click', () => window.openAddMonitorModal());
+
+    const headerCb = container.querySelector('#uptime-header-checkbox');
+    if (headerCb) headerCb.addEventListener('change', () => window.toggleAllUptimeCheckbox(headerCb));
+
+    container.querySelectorAll('.uptime-monitor-row').forEach(row => {
+        row.addEventListener('click', (e) => {
+            if (e.target.closest('input, button, a, [data-uptime-action]')) return;
+            window.toggleMonitorExpand(row.getAttribute('data-monitor-id'));
+        });
+    });
+
+    container.querySelectorAll('.uptime-select-checkbox').forEach(cb => {
+        cb.addEventListener('change', () => window.updateUptimeSelection());
+    });
+
+    container.querySelectorAll('[data-uptime-action="delete"]').forEach(el => {
+        el.addEventListener('click', (e) => {
+            e.stopPropagation();
+            window.deleteMonitor(el.getAttribute('data-monitor-id'));
+        });
+    });
+
+    container.querySelectorAll('[data-uptime-action="bulk-delete"]').forEach(el => {
+        el.addEventListener('click', () => window.bulkDeleteMonitors());
+    });
+    container.querySelectorAll('[data-uptime-action="clear-selection"]').forEach(el => {
+        el.addEventListener('click', () => window.clearUptimeSelection());
+    });
 
     // Immediately trigger lazy-load for already expanded monitors on redraw
     monitors.forEach(m => {
@@ -237,7 +269,7 @@ window.bulkDeleteMonitors = async () => {
             bulkBar.style.transform = 'translateX(-50%) translateY(100px)';
         }
         
-        await Promise.all(checkedIds.map(id => api(`/api/uptime/${id}`, { method: 'DELETE' })));
+        await Promise.all(checkedIds.map(id => api(`/api/uptime/${encodeURIComponent(id)}`, { method: 'DELETE' })));
         await refreshData();
     }
 };
@@ -262,7 +294,7 @@ window.toggleMonitorExpand = async (id) => {
         detailRow.id = `detail-${id}`;
         detailRow.innerHTML = `
             <td colspan="6" style="padding: 24px 32px; background: rgba(0, 0, 0, 0.15); border-bottom: 1px solid var(--border);">
-                <div id="logs-container-${id}" style="display: flex; flex-direction: column; gap: 20px;">
+                <div id="logs-container-${escapeAttr(id)}" style="display: flex; flex-direction: column; gap: 20px;">
                     <div style="display: flex; align-items: center; gap: 10px; padding: 20px 0;">
                         <div class="spinner" style="width: 18px; height: 18px; border-width: 2px;"></div>
                         <span class="text-secondary" style="font-size: 11px; font-weight: 800; letter-spacing: 0.1em;">FETCHING HISTORICAL TELEMETRY LOGS...</span>
@@ -272,7 +304,7 @@ window.toggleMonitorExpand = async (id) => {
         `;
         row.parentNode.insertBefore(detailRow, row.nextSibling);
 
-        const { data: logs } = await api(`/api/uptime/${id}/logs`);
+        const { data: logs } = await api(`/api/uptime/${encodeURIComponent(id)}/logs`);
         const container = document.getElementById(`logs-container-${id}`);
         if (!container) return;
 
@@ -300,18 +332,18 @@ window.toggleMonitorExpand = async (id) => {
             <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px;">
                 <div class="card" style="background: var(--bg-sub); padding: 16px; display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--border); border-radius: 12px;">
                     <div class="text-secondary" style="font-size: 10px; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase;">UPTIME SLA</div>
-                    <div id="stat-sla-${id}" style="font-size: 24px; font-weight: 900; color: var(--text-primary);">-</div>
-                    <div id="stat-sla-desc-${id}" style="font-size: 11px; color: var(--text-secondary); font-weight: 600;">Calculating...</div>
+                    <div id="stat-sla-${escapeAttr(id)}" style="font-size: 24px; font-weight: 900; color: var(--text-primary);">-</div>
+                    <div id="stat-sla-desc-${escapeAttr(id)}" style="font-size: 11px; color: var(--text-secondary); font-weight: 600;">Calculating...</div>
                 </div>
                 <div class="card" style="background: var(--bg-sub); padding: 16px; display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--border); border-radius: 12px;">
                     <div class="text-secondary" style="font-size: 10px; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase;">AVG RESPONSE TIME</div>
-                    <div id="stat-avg-${id}" style="font-size: 24px; font-weight: 900; color: var(--text-primary);">-</div>
-                    <div id="stat-peak-${id}" style="font-size: 11px; color: var(--text-secondary); font-weight: 600;">Peak latency: -</div>
+                    <div id="stat-avg-${escapeAttr(id)}" style="font-size: 24px; font-weight: 900; color: var(--text-primary);">-</div>
+                    <div id="stat-peak-${escapeAttr(id)}" style="font-size: 11px; color: var(--text-secondary); font-weight: 600;">Peak latency: -</div>
                 </div>
                 <div class="card" style="background: var(--bg-sub); padding: 16px; display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--border); border-radius: 12px;">
                     <div class="text-secondary" style="font-size: 10px; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase;">TOTAL PINGS RECORDED</div>
-                    <div id="stat-pings-${id}" style="font-size: 24px; font-weight: 900; color: var(--accent);">-</div>
-                    <div id="stat-latest-${id}" style="font-size: 11px; color: var(--text-secondary); font-weight: 600;">Latest: -</div>
+                    <div id="stat-pings-${escapeAttr(id)}" style="font-size: 24px; font-weight: 900; color: var(--accent);">-</div>
+                    <div id="stat-latest-${escapeAttr(id)}" style="font-size: 11px; color: var(--text-secondary); font-weight: 600;">Latest: -</div>
                 </div>
             </div>
 
@@ -320,25 +352,25 @@ window.toggleMonitorExpand = async (id) => {
                     <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 20px;">
                         <div class="text-secondary" style="font-size: 11px; font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase;">Latency History</div>
                         <div style="display: flex; gap: 12px; align-items: center; flex-wrap: wrap;">
-                            <div class="type-filter-group-${id}" style="display: flex; gap: 4px; background: rgba(0,0,0,0.2); padding: 2px; border-radius: 6px; border: 1px solid var(--border);">
-                                <button class="btn btn-xs active" onclick="window.changeUptimeTypeFilter('${id}', 'all', this)" style="padding: 2px 8px; font-size: 10px; border-radius: 4px; border: none; cursor: pointer; transition: all 0.2s; background: var(--accent); color: white;">All Checks</button>
-                                <button class="btn btn-xs" onclick="window.changeUptimeTypeFilter('${id}', 'errors', this)" style="padding: 2px 8px; font-size: 10px; border-radius: 4px; border: none; cursor: pointer; transition: all 0.2s; background: transparent; color: var(--text-secondary);">Errors Only</button>
-                                <button class="btn btn-xs" onclick="window.changeUptimeTypeFilter('${id}', 'slow', this)" style="padding: 2px 8px; font-size: 10px; border-radius: 4px; border: none; cursor: pointer; transition: all 0.2s; background: transparent; color: var(--text-secondary);">Slow (>300ms)</button>
+                            <div class="uptime-type-filter-group" data-monitor-id="${escapeAttr(id)}" style="display: flex; gap: 4px; background: rgba(0,0,0,0.2); padding: 2px; border-radius: 6px; border: 1px solid var(--border);">
+                                <button class="btn btn-xs active" data-uptime-filter="all" style="padding: 2px 8px; font-size: 10px; border-radius: 4px; border: none; cursor: pointer; transition: all 0.2s; background: var(--accent); color: white;">All Checks</button>
+                                <button class="btn btn-xs" data-uptime-filter="errors" style="padding: 2px 8px; font-size: 10px; border-radius: 4px; border: none; cursor: pointer; transition: all 0.2s; background: transparent; color: var(--text-secondary);">Errors Only</button>
+                                <button class="btn btn-xs" data-uptime-filter="slow" style="padding: 2px 8px; font-size: 10px; border-radius: 4px; border: none; cursor: pointer; transition: all 0.2s; background: transparent; color: var(--text-secondary);">Slow (&gt;300ms)</button>
                             </div>
-                            <div class="filter-group-${id}" style="display: flex; gap: 4px; background: rgba(0,0,0,0.2); padding: 2px; border-radius: 6px; border: 1px solid var(--border);">
-                                <button class="btn btn-xs active" onclick="window.changeUptimeChartRange('${id}', '24h', this)" style="padding: 2px 8px; font-size: 10px; border-radius: 4px; border: none; cursor: pointer; transition: all 0.2s; background: var(--accent); color: white;">24 Hours</button>
-                                <button class="btn btn-xs" onclick="window.changeUptimeChartRange('${id}', '7d', this)" style="padding: 2px 8px; font-size: 10px; border-radius: 4px; border: none; cursor: pointer; transition: all 0.2s; background: transparent; color: var(--text-secondary);">7 Days</button>
-                                <button class="btn btn-xs" onclick="window.changeUptimeChartRange('${id}', '30d', this)" style="padding: 2px 8px; font-size: 10px; border-radius: 4px; border: none; cursor: pointer; transition: all 0.2s; background: transparent; color: var(--text-secondary);">30 Days</button>
-                                <button class="btn btn-xs" onclick="window.changeUptimeChartRange('${id}', 'all', this)" style="padding: 2px 8px; font-size: 10px; border-radius: 4px; border: none; cursor: pointer; transition: all 0.2s; background: transparent; color: var(--text-secondary);">All Data</button>
+                            <div class="uptime-range-filter-group" data-monitor-id="${escapeAttr(id)}" style="display: flex; gap: 4px; background: rgba(0,0,0,0.2); padding: 2px; border-radius: 6px; border: 1px solid var(--border);">
+                                <button class="btn btn-xs active" data-uptime-range="24h" style="padding: 2px 8px; font-size: 10px; border-radius: 4px; border: none; cursor: pointer; transition: all 0.2s; background: var(--accent); color: white;">24 Hours</button>
+                                <button class="btn btn-xs" data-uptime-range="7d" style="padding: 2px 8px; font-size: 10px; border-radius: 4px; border: none; cursor: pointer; transition: all 0.2s; background: transparent; color: var(--text-secondary);">7 Days</button>
+                                <button class="btn btn-xs" data-uptime-range="30d" style="padding: 2px 8px; font-size: 10px; border-radius: 4px; border: none; cursor: pointer; transition: all 0.2s; background: transparent; color: var(--text-secondary);">30 Days</button>
+                                <button class="btn btn-xs" data-uptime-range="all" style="padding: 2px 8px; font-size: 10px; border-radius: 4px; border: none; cursor: pointer; transition: all 0.2s; background: transparent; color: var(--text-secondary);">All Data</button>
                             </div>
                         </div>
                     </div>
                     
                     <div style="font-size: 11px; color: var(--text-secondary); margin-bottom: 12px; height: 16px; font-weight: 700;">
-                        Telemetry Inspector: <span id="hover-stat-${id}" style="color: var(--accent); font-weight: 600;">Move cursor over any bar below...</span>
+                        Telemetry Inspector: <span id="hover-stat-${escapeAttr(id)}" style="color: var(--accent); font-weight: 600;">Move cursor over any bar below...</span>
                     </div>
                     
-                    <div id="chart-container-${id}" style="width: 100%; min-width: 0; overflow: hidden;">
+                    <div id="chart-container-${escapeAttr(id)}" style="width: 100%; min-width: 0; overflow: hidden;">
                         <!-- Rendered Chart -->
                     </div>
                 </div>
@@ -346,20 +378,27 @@ window.toggleMonitorExpand = async (id) => {
                 <div class="card" style="background: var(--bg-sub); padding: 20px; border: 1px solid var(--border); border-radius: 12px; display: flex; flex-direction: column; gap: 16px;">
                     <div>
                         <div class="text-secondary" style="font-size: 11px; font-weight: 800; margin-bottom: 12px; letter-spacing: 0.05em; text-transform: uppercase;">Outages & Incidents</div>
-                        <div id="incidents-container-${id}" style="display: flex; flex-direction: column; gap: 8px;">
+                        <div id="incidents-container-${escapeAttr(id)}" style="display: flex; flex-direction: column; gap: 8px;">
                             <!-- Rendered Dynamically -->
                         </div>
                     </div>
                     
                     <div style="border-top: 1px solid var(--border); padding-top: 16px;">
                         <div class="text-secondary" style="font-size: 11px; font-weight: 800; margin-bottom: 12px; letter-spacing: 0.05em; text-transform: uppercase;">Recent Pings</div>
-                        <div id="pings-container-${id}" style="display: flex; flex-direction: column; gap: 8px; overflow-y: auto; max-height: 156px;">
+                        <div id="pings-container-${escapeAttr(id)}" style="display: flex; flex-direction: column; gap: 8px; overflow-y: auto; max-height: 156px;">
                             <!-- Rendered Dynamically -->
                         </div>
                     </div>
                 </div>
             </div>
         `;
+
+        container.querySelectorAll('[data-uptime-filter]').forEach(btn => {
+            btn.addEventListener('click', () => window.changeUptimeTypeFilter(id, btn.getAttribute('data-uptime-filter'), btn));
+        });
+        container.querySelectorAll('[data-uptime-range]').forEach(btn => {
+            btn.addEventListener('click', () => window.changeUptimeChartRange(id, btn.getAttribute('data-uptime-range'), btn));
+        });
 
         // Render chart with default 24h range
         window.renderUptimeChart(id, '24h');
@@ -481,13 +520,13 @@ window.renderUptimeChart = (id, period) => {
                 <div style="display: flex; flex-direction: column; gap: 4px; padding: 10px 14px; background: rgba(230, 57, 70, 0.08); border: 1px solid rgba(230, 57, 70, 0.2); border-radius: 8px; font-size: 11px;">
                     <div style="display: flex; justify-content: space-between; align-items: center;">
                         <span style="color: var(--error); font-weight: 900; letter-spacing: 0.05em; font-size: 10px; text-transform: uppercase;">OUTAGE INCIDENT</span>
-                        <span style="color: var(--text-primary); font-weight: 800; font-family: monospace; background: rgba(230, 57, 70, 0.2); padding: 1px 6px; border-radius: 4px;">${durationText}</span>
+                        <span style="color: var(--text-primary); font-weight: 800; font-family: monospace; background: rgba(230, 57, 70, 0.2); padding: 1px 6px; border-radius: 4px;">${escapeHtml(durationText)}</span>
                     </div>
                     <div style="color: var(--text-primary); font-weight: 700; margin-top: 2px;">
-                        Time: <span style="color: var(--text-secondary);">${startStr} &rarr; ${endStr}</span>
+                        Time: <span style="color: var(--text-secondary);">${escapeHtml(startStr)} &rarr; ${escapeHtml(endStr)}</span>
                     </div>
                     <div style="color: var(--text-secondary); font-size: 10px; font-weight: 600; margin-top: 1px;">
-                        Errors: <strong style="color: var(--error);">${codes}</strong> (${inc.count} failed checks)
+                        Errors: <strong style="color: var(--error);">${escapeHtml(codes)}</strong> (${escapeHtml(inc.count)} failed checks)
                     </div>
                 </div>
             `;
@@ -503,10 +542,10 @@ window.renderUptimeChart = (id, period) => {
             <div style="display: flex; justify-content: space-between; align-items: center; font-size: 11px; padding: 6px 12px; background: rgba(0,0,0,0.1); border-radius: 6px; border: 1px solid var(--border);">
                 <div style="display: flex; align-items: center; gap: 8px;">
                     <span style="display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: ${l.is_up ? 'var(--success)' : 'var(--error)'};"></span>
-                    <span style="font-weight: 800; font-family: 'Roboto Mono', monospace;">${l.status_code || 'Timeout'}</span>
+                    <span style="font-weight: 800; font-family: 'Roboto Mono', monospace;">${escapeHtml(l.status_code || 'Timeout')}</span>
                 </div>
-                <div style="color: var(--text-primary); font-weight: 700;">${l.latency_ms}ms</div>
-                <div style="color: var(--text-secondary); font-size: 10px; font-weight: 600;">${new Date(l.timestamp).toLocaleTimeString()}</div>
+                <div style="color: var(--text-primary); font-weight: 700;">${escapeHtml(l.latency_ms)}ms</div>
+                <div style="color: var(--text-secondary); font-size: 10px; font-weight: 600;">${escapeHtml(new Date(l.timestamp).toLocaleTimeString())}</div>
             </div>
         `).join('');
     }
@@ -527,27 +566,37 @@ window.renderUptimeChart = (id, period) => {
                 const height = Math.min(100, (l.latency_ms / maxLat) * 100);
                 const barColor = l.is_up ? 'var(--accent)' : 'var(--error)';
                 return `
-                    <div style="${barWidthStyle} height: ${Math.max(6, height)}%; background: ${barColor}; border-radius: 3px 3px 0 0; opacity: 0.7; transition: all 0.2s; cursor: pointer;" 
-                         onmouseover="this.style.opacity=1; window.showUptimeTelemetry('${id}', ${l.latency_ms}, ${l.status_code || 0}, '${l.timestamp}')" 
-                         onmouseout="this.style.opacity=0.7; window.clearUptimeTelemetry('${id}')"></div>
+                    <div class="uptime-chart-bar" data-monitor-id="${escapeAttr(id)}" data-latency="${escapeAttr(l.latency_ms)}" data-status="${escapeAttr(l.status_code || 0)}" data-timestamp="${escapeAttr(l.timestamp)}" style="${barWidthStyle} height: ${Math.max(6, height)}%; background: ${barColor}; border-radius: 3px 3px 0 0; opacity: 0.7; transition: all 0.2s; cursor: pointer;"></div>
                 `;
             }).join('')}
         </div>
         <div style="display: flex; justify-content: space-between; font-size: 9px; color: var(--text-secondary); font-weight: 800; margin-top: 8px; letter-spacing: 0.05em; text-transform: uppercase;">
-            <span>${new Date(slicedLogs[0].timestamp).toLocaleTimeString()}</span>
+            <span>${escapeHtml(new Date(slicedLogs[0].timestamp).toLocaleTimeString())}</span>
             <span>Response Latency (ms) ${isScrollable ? '(Scroll to view all)' : ''}</span>
-            <span>${new Date(slicedLogs[slicedLogs.length - 1].timestamp).toLocaleTimeString()}</span>
+            <span>${escapeHtml(new Date(slicedLogs[slicedLogs.length - 1].timestamp).toLocaleTimeString())}</span>
         </div>
     `;
+
+    container.querySelectorAll('.uptime-chart-bar').forEach(bar => {
+        const monitorId = bar.getAttribute('data-monitor-id');
+        bar.addEventListener('mouseover', () => {
+            bar.style.opacity = '1';
+            window.showUptimeTelemetry(monitorId, bar.getAttribute('data-latency'), bar.getAttribute('data-status'), bar.getAttribute('data-timestamp'));
+        });
+        bar.addEventListener('mouseout', () => {
+            bar.style.opacity = '0.7';
+            window.clearUptimeTelemetry(monitorId);
+        });
+    });
 };
 
 window.showUptimeTelemetry = (id, latency, statusCode, timestamp) => {
     const el = document.getElementById(`hover-stat-${id}`);
     if (el) {
         const timeStr = new Date(timestamp).toLocaleTimeString();
-        const codeText = statusCode > 0 ? statusCode : 'Timeout';
-        const color = statusCode >= 200 && statusCode < 400 ? '#00b894' : '#e63946';
-        el.innerHTML = `<strong style="color: var(--text-primary); font-size: 12px;">${latency}ms</strong> &bull; Status: <strong style="color: ${color};">${codeText}</strong> &bull; Time: <strong>${timeStr}</strong>`;
+        const codeText = Number(statusCode) > 0 ? statusCode : 'Timeout';
+        const color = Number(statusCode) >= 200 && Number(statusCode) < 400 ? '#00b894' : '#e63946';
+        el.innerHTML = `<strong style="color: var(--text-primary); font-size: 12px;">${escapeHtml(latency)}ms</strong> &bull; Status: <strong style="color: ${color};">${escapeHtml(codeText)}</strong> &bull; Time: <strong>${escapeHtml(timeStr)}</strong>`;
     }
 };
 
@@ -559,7 +608,7 @@ window.clearUptimeTelemetry = (id) => {
 };
 
 window.changeUptimeChartRange = (id, limit, btn) => {
-    const filterGroup = document.querySelector(`.filter-group-${id}`);
+    const filterGroup = btn ? btn.closest('.uptime-range-filter-group') : null;
     if (filterGroup) {
         filterGroup.querySelectorAll('button').forEach(b => {
             b.classList.remove('active');
@@ -578,7 +627,7 @@ window.changeUptimeTypeFilter = (id, filterType, btn) => {
     window.uptimeActiveFilter = window.uptimeActiveFilter || {};
     window.uptimeActiveFilter[id] = filterType;
 
-    const filterGroup = document.querySelector(`.type-filter-group-${id}`);
+    const filterGroup = btn ? btn.closest('.uptime-type-filter-group') : null;
     if (filterGroup) {
         filterGroup.querySelectorAll('button').forEach(b => {
             b.classList.remove('active');
@@ -592,13 +641,13 @@ window.changeUptimeTypeFilter = (id, filterType, btn) => {
 
     // Find the currently active range limit/period
     let activePeriod = '24h';
-    const rangeGroup = document.querySelector(`.filter-group-${id}`);
+    const detailRow = document.getElementById(`detail-${id}`);
+    const rangeGroup = detailRow ? detailRow.querySelector('.uptime-range-filter-group') : null;
     if (rangeGroup) {
         const activeBtn = rangeGroup.querySelector('button.active');
         if (activeBtn) {
-            if (activeBtn.innerText.includes('24')) activePeriod = '24h';
-            else if (activeBtn.innerText.includes('7')) activePeriod = '7d';
-            else if (activeBtn.innerText.includes('30')) activePeriod = '30d';
+            const rangeValue = activeBtn.getAttribute('data-uptime-range');
+            if (rangeValue) activePeriod = rangeValue;
         }
     }
 
@@ -608,7 +657,7 @@ window.changeUptimeTypeFilter = (id, filterType, btn) => {
 window.openAddMonitorModal = () => {
     const activeProject = store.currentProjectId === 'all' ? (store.projects[0]?.id || '') : store.currentProjectId;
     const projectOptionsHtml = store.projects.map(p => `
-        <option value="${p.id}" ${p.id === activeProject ? 'selected' : ''}>${p.name}</option>
+        <option value="${escapeAttr(p.id)}" ${p.id === activeProject ? 'selected' : ''}>${escapeHtml(p.name)}</option>
     `).join('');
 
     window.dispatchEvent(new CustomEvent('open-modal', {
@@ -676,7 +725,7 @@ window.openAddMonitorModal = () => {
 
 window.deleteMonitor = async (id) => {
     if (confirm('Are you sure you want to permanently delete this uptime monitor?')) {
-        const { status } = await api(`/api/uptime/${id}`, { method: 'DELETE' });
+        const { status } = await api(`/api/uptime/${encodeURIComponent(id)}`, { method: 'DELETE' });
         if (status === 200) {
             await refreshData();
         } else {

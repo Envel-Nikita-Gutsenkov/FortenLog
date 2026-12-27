@@ -83,7 +83,7 @@ export async function refreshData() {
 export async function resolveIssue(id) {
     const issue = (store.stats.issues || []).find(i => i.id === id);
     const projectId = issue ? issue.project_id : (store.currentProjectId || 'all');
-    await api(`/api/projects/${projectId}/issues/${encodeURIComponent(encodeURIComponent(id))}/resolve`, { method: 'POST' });
+    await api(`/api/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(encodeURIComponent(id))}/resolve`, { method: 'POST' });
 }
 
 export async function deleteProject(id) {

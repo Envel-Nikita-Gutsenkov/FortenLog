@@ -1,0 +1,34 @@
+# Only send build inputs to the Docker builder. Whitelist mode: everything else
+# (secrets, local data/backups, VCS/agent metadata, build outputs, tests) is excluded.
+*
+!Cargo.toml
+!Cargo.lock
+!build.rs
+!src
+!ui
+# Explicit recursive whitelists for the two source trees.
+!src/**
+!ui/**
+# Defense in depth: never allow secrets, databases or certificates even if a
+# future whitelist pattern would otherwise match them.
+**/.env
+**/.env.*
+**/*.db
+**/*.db-*
+**/*.sqlite
+**/*.sqlite3
+**/*.key
+**/*.pem
+**/*.tar.gz
+**/*.zip
+**/data/
+**/backups/
+**/target/
+**/target_*/
+**/tests/
+**/fuzz/
+**/docs/
+**/deployment/
+**/dist/
+.agent/
+.git/

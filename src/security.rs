@@ -1,4 +1,72 @@
+use argon2::{Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version};
+use argon2::password_hash::{rand_core::OsRng, SaltString};
 use chrono::Duration;
+
+/// Current recommended Argon2id parameters (19 MiB, 2 iterations, 1 lane).
+pub const ARGON2_M_COST: u32 = 19_456;
+pub const ARGON2_T_COST: u32 = 2;
+pub const ARGON2_P_COST: u32 = 1;
+
+/// Constructs the configured Argon2id hasher for new passwords and legacy rehash checks.
+pub fn argon2_hasher() -> Argon2<'static> {
+    let params = Params::new(ARGON2_M_COST, ARGON2_T_COST, ARGON2_P_COST, None)
+        .unwrap_or_else(|_| Params::default());
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+}
+
+/// Hash a password with a fresh random salt using Argon2id.
+pub fn hash_password(password: &str) -> Result<String, String> {
+    let salt = SaltString::generate(&mut OsRng);
+    argon2_hasher()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|h| h.to_string())
+        .map_err(|_| "Password hashing failed".to_string())
+}
+
+/// Verify a password with the configured Argon2 hasher.
+pub fn verify_password(password: &str, stored_hash: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(stored_hash) else {
+        return false;
+    };
+    argon2_hasher().verify_password(password.as_bytes(), &parsed).is_ok()
+}
+
+/// Returns true when a stored hash uses outdated Argon2 parameters/algorithm
+/// and should be transparently re-hashed on the next successful login.
+pub fn password_hash_needs_rehash(stored_hash: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(stored_hash) else {
+        return true;
+    };
+    if parsed.algorithm.as_str() != "argon2id" {
+        return true;
+    }
+    let params = parsed.params;
+    let mut m: Option<u32> = None;
+    let mut t: Option<u32> = None;
+    let mut p: Option<u32> = None;
+    for (k, v) in params.iter() {
+        match k.as_str() {
+            "m" => m = v.as_str().parse::<u32>().ok(),
+            "t" => t = v.as_str().parse::<u32>().ok(),
+            "p" => p = v.as_str().parse::<u32>().ok(),
+            _ => {}
+        }
+    }
+    m != Some(ARGON2_M_COST) || t != Some(ARGON2_T_COST) || p != Some(ARGON2_P_COST)
+}
+
+/// Verify a password and, when the stored hash uses outdated parameters,
+/// return a freshly hashed replacement alongside the successful verification.
+pub fn verify_and_maybe_rehash(password: &str, stored_hash: &str) -> Option<(bool, Option<String>)> {
+    let parsed = PasswordHash::new(stored_hash).ok()?;
+    let ok = argon2_hasher().verify_password(password.as_bytes(), &parsed).is_ok();
+    let needs = if ok && password_hash_needs_rehash(stored_hash) {
+        hash_password(password).ok()
+    } else {
+        None
+    };
+    Some((ok, needs))
+}
 
 pub fn validate_password_strength(password: &str) -> Result<(), String> {
     if password.len() < 12 {
@@ -42,11 +110,16 @@ pub fn get_login_delay(failed_attempts: u32) -> Duration {
     Duration::seconds(secs)
 }
 
+/// Maximum actual HTTP response delay applied to failed logins.
+/// The progressive schedule in `get_login_delay` stays informative, but the
+/// request handler caps the real sleep so attackers cannot pin server workers.
+pub const MAX_LOGIN_DELAY_SECS: i64 = 3;
+
 pub fn send_security_alert(user: &str, ip: &str, action: &str) {
     // Mock implementation — replace with real SMTP/webhook integration in production
     tracing::info!(
-        "[SECURITY_ALERT] [EMAIL_MOCK] To: {}@fortenlog.io | Action: {} | Source IP: {}",
-        user, action, ip
+        "[SECURITY_ALERT] [EMAIL_MOCK] To: {}{} | Action: {} | Source IP: {}",
+        user, "@fortenlog.io", action, crate::middleware::client_ip::mask_ip(ip)
     );
 }
 

@@ -1,5 +1,5 @@
 import { store } from '../store.js';
-import { formatRelativeTime, escapeHtml } from '../utils.js';
+import { formatRelativeTime, escapeHtml, escapeAttr } from '../utils.js';
 
 export function renderIssueList(container) {
     let issues = [...(store.stats.issues || [])];
@@ -55,7 +55,7 @@ export function renderIssueList(container) {
     container.innerHTML = `
         <div class="filter-bar" style="padding: 16px 32px; display: flex; gap: 20px; align-items: center; border-bottom: 1px solid var(--border); background: var(--bg-primary);">
             <div style="font-weight: 800; font-size: 14px; color: var(--text-primary); min-width: 80px;">${total} Issues</div>
-            <input type="text" class="search-input" placeholder="Search by title or culprit..." value="${store.filters.search}" id="issue-search" style="flex: 1; max-width: 400px; height: 38px;">
+            <input type="text" class="search-input" placeholder="Search by title or culprit..." value="${escapeAttr(store.filters.search)}" id="issue-search" style="flex: 1; max-width: 400px; height: 38px;">
             
             <div class="tabs-sentry" style="display: flex; background: var(--bg-sub); padding: 4px; border-radius: 8px;">
                 <button class="tab-btn ${statusFilter === 'all' ? 'active' : ''}" data-status="all">All</button>
@@ -87,11 +87,11 @@ export function renderIssueList(container) {
                                         </div>
                                         <div class="issue-culprit">${escapeHtml(i.culprit || 'unknown source')}</div>
                                         <div style="display: flex; gap: 8px; align-items: center; margin-top: 8px;">
-                                            <span class="tag-badge" style="background: ${i.status === 'resolved' ? 'rgba(46, 204, 113, 0.1)' : 'rgba(214,48,49,0.1)'}; color: ${i.status === 'resolved' ? '#2ecc71' : '#d63031'};">${i.status || 'unhandled'}</span>
-                                            ${i.resolved_in_version ? `<span class="tag-badge" style="background: rgba(52, 152, 219, 0.1); color: #3498db;">${i.resolved_in_version}</span>` : ''}
+                                            <span class="tag-badge" style="background: ${i.status === 'resolved' ? 'rgba(46, 204, 113, 0.1)' : 'rgba(214,48,49,0.1)'}; color: ${i.status === 'resolved' ? '#2ecc71' : '#d63031'};">${escapeHtml(i.status || 'unhandled')}</span>
+                                            ${i.resolved_in_version ? `<span class="tag-badge" style="background: rgba(52, 152, 219, 0.1); color: #3498db;">${escapeHtml(i.resolved_in_version)}</span>` : ''}
                                             ${store.currentProjectId === 'all' ? `
                                                 <span class="tag-badge" style="background: var(--bg-sub); color: var(--text-secondary); border: 1px solid var(--border);">
-                                                     ${project ? project.id : i.project_id}
+                                                     ${escapeHtml(project ? project.id : i.project_id)}
                                                 </span>
                                             ` : ''}
                                         </div>
@@ -99,9 +99,8 @@ export function renderIssueList(container) {
                                 </td>
                                 <td style="text-align: center;"><div style="font-weight: 800; font-size: 14px;">${i.count}</div></td>
                                 <td style="text-align: center;">
-                                    <div style="font-weight: 800; font-size: 14px; color: var(--accent); cursor: pointer; text-decoration: underline;" 
-                                         onclick="event.stopPropagation(); showAffectedUsers(this.closest('.issue-row').getAttribute('data-id'))">
-                                        ${i.users_affected || 1}
+                                    <div class="issue-users-affected" style="font-weight: 800; font-size: 14px; color: var(--accent); cursor: pointer; text-decoration: underline;">
+                                        ${escapeHtml(i.users_affected || 1)}
                                     </div>
                                 </td>
                                 <td style="color: var(--text-secondary); font-size: 11px; font-weight: 600;">${formatRelativeTime(i.last_seen)}</td>
@@ -139,7 +138,7 @@ export function renderIssueList(container) {
     const pagButtons = container.querySelector('#issue-pagination-buttons');
     if (pagButtons && total > 0) {
         let btnHtml = '';
-        btnHtml += `<button class="btn btn-sm" ${currentPage === 1 ? 'disabled' : ''} onclick="changeIssuesPage(${currentPage - 1})" style="padding: 0 10px; height: 28px; line-height: 26px;">&laquo; Prev</button>`;
+        btnHtml += `<button class="btn btn-sm" ${currentPage === 1 ? 'disabled' : ''} data-page="${currentPage - 1}" style="padding: 0 10px; height: 28px; line-height: 26px;">&laquo; Prev</button>`;
 
         const maxVisible = 5;
         let startPage = Math.max(1, currentPage - 2);
@@ -149,20 +148,20 @@ export function renderIssueList(container) {
         }
 
         if (startPage > 1) {
-            btnHtml += `<button class="btn btn-sm" onclick="changeIssuesPage(1)" style="padding: 0 8px; height: 28px; line-height: 26px;">1</button>`;
+            btnHtml += `<button class="btn btn-sm" data-page="1" style="padding: 0 8px; height: 28px; line-height: 26px;">1</button>`;
             if (startPage > 2) btnHtml += `<span style="color: var(--text-secondary); padding: 0 4px;">...</span>`;
         }
 
         for (let p = startPage; p <= endPage; p++) {
-            btnHtml += `<button class="btn btn-sm" onclick="changeIssuesPage(${p})" style="padding: 0 8px; height: 28px; line-height: 26px; ${currentPage === p ? 'background: var(--accent); color: white; border-color: var(--accent);' : ''}">${p}</button>`;
+            btnHtml += `<button class="btn btn-sm" data-page="${p}" style="padding: 0 8px; height: 28px; line-height: 26px; ${currentPage === p ? 'background: var(--accent); color: white; border-color: var(--accent);' : ''}">${p}</button>`;
         }
 
         if (endPage < totalPages) {
             if (endPage < totalPages - 1) btnHtml += `<span style="color: var(--text-secondary); padding: 0 4px;">...</span>`;
-            btnHtml += `<button class="btn btn-sm" onclick="changeIssuesPage(${totalPages})" style="padding: 0 8px; height: 28px; line-height: 26px;">${totalPages}</button>`;
+            btnHtml += `<button class="btn btn-sm" data-page="${totalPages}" style="padding: 0 8px; height: 28px; line-height: 26px;">${totalPages}</button>`;
         }
 
-        btnHtml += `<button class="btn btn-sm" ${currentPage === totalPages ? 'disabled' : ''} onclick="changeIssuesPage(${currentPage + 1})" style="padding: 0 10px; height: 28px; line-height: 26px;">Next &raquo;</button>`;
+        btnHtml += `<button class="btn btn-sm" ${currentPage === totalPages ? 'disabled' : ''} data-page="${currentPage + 1}" style="padding: 0 10px; height: 28px; line-height: 26px;">Next &raquo;</button>`;
         pagButtons.innerHTML = btnHtml;
     }
 
@@ -201,9 +200,28 @@ export function renderIssueList(container) {
         });
     });
 
+    container.querySelector('.issue-list-container')?.addEventListener('click', (e) => {
+        const affectedEl = e.target.closest('.issue-users-affected');
+        if (affectedEl) {
+            e.stopPropagation();
+            const row = affectedEl.closest('.issue-row');
+            if (row) window.showAffectedUsers(row.getAttribute('data-id'));
+            return;
+        }
+    });
+
+    pagButtons?.addEventListener('click', (e) => {
+        const pageBtn = e.target.closest('[data-page]');
+        if (pageBtn && !pageBtn.disabled) {
+            const page = parseInt(pageBtn.getAttribute('data-page'), 10);
+            if (!isNaN(page)) window.changeIssuesPage(page);
+        }
+    });
+
     container.querySelectorAll('.issue-row').forEach(row => {
         row.addEventListener('click', (e) => {
             if (e.target.tagName === 'BUTTON' || e.target.closest('button')) return;
+            if (e.target.closest('.issue-users-affected')) return;
             const id = row.getAttribute('data-id');
             window.dispatchEvent(new CustomEvent('navigate', { detail: { path: 'issue_detail', issueId: id } }));
         });

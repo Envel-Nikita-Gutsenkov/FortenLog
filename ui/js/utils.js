@@ -22,8 +22,32 @@ export function maskSensitive(key, val) {
 }
 
 export function escapeHtml(text) {
-    if (!text) return '';
-    return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    if (text === null || text === undefined) return '';
+    return String(text)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+/** Escape for use inside an HTML attribute value. */
+export function escapeAttr(text) {
+    return escapeHtml(text);
+}
+
+/** Allow only relative URLs or http(s) URLs; returns '' otherwise. */
+export function safeUrl(value) {
+    if (value === null || value === undefined) return '';
+    const raw = String(value).trim();
+    if (!raw) return '';
+    try {
+        const parsed = new URL(raw, window.location.origin);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+            return parsed.href;
+        }
+    } catch (_) {}
+    return '';
 }
 
 export function bufferToBase64(buffer) {

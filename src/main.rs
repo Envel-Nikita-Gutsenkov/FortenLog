@@ -39,11 +39,12 @@ pub mod handlers {
     pub mod api_keys;
 }
 pub mod security;
+pub mod outbound;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
-    
+
     tracing_subscriber::registry()
         .with(tracing_subscriber::EnvFilter::new(
             std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into()),
@@ -70,19 +71,57 @@ async fn main() -> anyhow::Result<()> {
         ).unwrap_or(false);
 
         if !admin_exists {
-            use argon2::{password_hash::{rand_core::OsRng, PasswordHasher, SaltString}, Argon2};
-            
-            let admin_pass = std::env::var("FORTENLOG_ADMIN_PASS").unwrap_or_else(|_| "fortenlog2026".into());
+            let generated = std::env::var("FORTENLOG_ADMIN_PASS")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .is_none();
+            let admin_pass = match std::env::var("FORTENLOG_ADMIN_PASS") {
+                Ok(v) if !v.is_empty() => v,
+                _ => {
+                    // Generate a strong random password and store it in a root-only file.
+                    // It is never printed to stdout/logs by the application itself.
+                    use rand::RngCore;
+                    let mut raw = [0u8; 24];
+                    rand::rngs::OsRng.fill_bytes(&mut raw);
+                    let generated = raw.iter().map(|b| format!("{:02x}", b)).collect::<String>();
+                    let path = std::path::Path::new("./data/.initial_admin_password");
+                    let _ = std::fs::create_dir_all("./data");
+                    #[cfg(unix)]
+                    let file = {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        std::fs::OpenOptions::new()
+                            .write(true)
+                            .create(true)
+                            .truncate(true)
+                            .mode(0o600)
+                            .open(path)
+                    };
+                    #[cfg(not(unix))]
+                    let file = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create(true)
+                        .truncate(true)
+                        .open(path);
+                    if let Ok(mut f) = file {
+                        use std::io::Write;
+                        let _ = writeln!(f, "{}", generated);
+                    }
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+                    }
+                    println!("[SECURITY] Generated initial admin password stored in ./data/.initial_admin_password (mode 600).");
+                    generated
+                }
+            };
 
-            let salt = SaltString::generate(&mut OsRng);
-            if let Ok(password_hash) = Argon2::default().hash_password(admin_pass.as_bytes(), &salt) {
-                let hash_str = password_hash.to_string();
-                let is_default = admin_pass == "fortenlog2026";
+            if let Ok(password_hash) = crate::security::hash_password(&admin_pass) {
                 let _ = conn.execute(
                     "INSERT INTO users (username, password_hash, is_admin, password_change_required) VALUES (?1, ?2, 1, ?3)",
-                    rusqlite::params![admin_user.clone(), hash_str, if is_default { 1 } else { 0 }]
+                    rusqlite::params![admin_user.clone(), password_hash, if generated { 1 } else { 0 }]
                 );
-                println!("[SECURITY] Default admin account created ({} / {}). PLEASE CHANGE IMMEDIATELY.", admin_user, admin_pass);
+                println!("[SECURITY] Initial admin account created (password_change_required={}).", generated);
             } else {
                 eprintln!("[ERROR] Failed to hash admin password during bootstrap.");
             }
@@ -133,13 +172,13 @@ async fn main() -> anyhow::Result<()> {
             if let Ok(default_config_str) = serde_json::to_string(&default_config) {
                 let _ = conn.execute(
                     "INSERT OR IGNORE INTO dashboards (id, username, name, config) VALUES (?1, ?2, ?3, ?4)",
-                    ["demo-analytics-default", "admin", "Demo App Analytics", &default_config_str]
+                    ["demo-analytics-default", &admin_user, "Demo App Analytics", &default_config_str]
                 );
                 println!("[BOOTSTRAP] Seeded default Demo App Analytics dashboard.");
             }
         }
     }
-    
+
     // Worker will be spawned after state initialization
 
     let uptime_db = Arc::clone(&db_manager);
@@ -195,7 +234,12 @@ async fn main() -> anyhow::Result<()> {
             .time_to_live(std::time::Duration::from_secs(60))
             .build(),
         db_manager,
-        auth_config: crate::middleware::auth::AuthConfig { allowed_ips: vec!["*".into()], stealth_mode: false },
+        auth_config: crate::middleware::auth::AuthConfig {
+            allowed_ips: std::env::var("FORTENLOG_ADMIN_ALLOWED_IPS")
+                .map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+                .unwrap_or_else(|_| vec!["*".into()]),
+            stealth_mode: crate::middleware::client_ip::stealth_mode_enabled(),
+        },
         metrics: Arc::new(crate::handlers::ingest::IngestionPerformanceMetrics::new()),
     });
 
@@ -214,6 +258,35 @@ async fn main() -> anyhow::Result<()> {
     // Start background maintenance worker
     tokio::spawn(crate::handlers::maintenance::storage_policy_worker(state.db_manager.clone()));
 
+    // Periodically purge expired/revoked sessions and old security records.
+    {
+        let housekeeping_db = Arc::clone(&state.db_manager);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(3600));
+            loop {
+                interval.tick().await;
+                let db = Arc::clone(&housekeeping_db);
+                let _ = tokio::task::spawn_blocking(move || db.run_housekeeping()).await;
+            }
+        });
+    }
+
+    let app = build_router(state);
+    let bind_addr = std::env::var("FORTENLOG_BIND_ADDR").unwrap_or_else(|_| "0.0.0.0".to_string());
+    let port = std::env::var("FORTENLOG_PORT")
+        .or_else(|_| std::env::var("PORT"))
+        .ok()
+        .and_then(|v| v.parse::<u16>().ok())
+        .unwrap_or(3000);
+    let addr = format!("{}:{}", bind_addr, port);
+    let listener = TcpListener::bind(&addr).await?;
+    tracing::info!("FORTENLOG_LISTENING_ON: {}", addr);
+    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
+
+    Ok(())
+}
+
+fn build_router(state: Arc<AppState>) -> Router {
     let app = Router::new()
         .route("/api/:project_id/envelope/", post(sentry_envelope).layer(axum::extract::DefaultBodyLimit::max(512 * 1024)))
         .route("/capture", post(crate::handlers::ingest::posthog_capture).layer(axum::extract::DefaultBodyLimit::max(512 * 1024)))
@@ -242,7 +315,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/settings/storage", get(get_storage_stats))
         .route("/api/settings/storage/:id/backup", post(create_backup))
         .route("/api/settings/storage/:id/vacuum", post(crate::handlers::settings::vacuum_project))
-        
+
         // System Alias Routes (for Frontend compatibility)
         .route("/api/system/storage", get(get_storage_stats))
         .route("/api/system/backup", post(crate::handlers::settings::create_system_backup))
@@ -250,7 +323,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/system/backups", get(crate::handlers::settings::list_system_backups))
         .route("/api/system/backups/:filename", delete(crate::handlers::settings::delete_system_backup))
         .route("/api/system/backups/:filename/restore", post(crate::handlers::settings::restore_system_backup))
-        
+
         .route("/api/uptime", get(list_monitors).post(create_monitor))
         .route("/api/uptime/:id", delete(delete_monitor))
         .route("/api/uptime/:id/logs", get(get_monitor_logs))
@@ -270,15 +343,16 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/system/2fa/verify", post(crate::handlers::auth::verify_2fa))
         .route("/api/system/webauthn/register/start", post(crate::handlers::auth::webauthn_register_start))
         .route("/api/system/webauthn/register/finish", post(crate::handlers::auth::webauthn_register_finish))
-        .route("/api/system/webauthn/login/start", post(crate::handlers::auth::webauthn_login_start))
-        .route("/api/system/webauthn/login/finish", post(crate::handlers::auth::webauthn_login_finish))
+        .route("/api/system/webauthn/login/start", post(crate::handlers::auth::webauthn_login_start).layer(axum::extract::DefaultBodyLimit::max(8 * 1024)))
+        .route("/api/system/webauthn/login/finish", post(crate::handlers::auth::webauthn_login_finish).layer(axum::extract::DefaultBodyLimit::max(8 * 1024)))
         .route("/api/system/sessions", get(crate::handlers::auth::list_sessions))
         .route("/api/system/sessions/:id", delete(crate::handlers::auth::revoke_session))
         .route("/api/system/security/history", get(crate::handlers::auth::get_login_history))
         .route("/api/system/security/password", post(crate::handlers::users::update_password))
-        .route("/api/system/login", post(crate::handlers::auth::login))
+        .route("/api/system/login", post(crate::handlers::auth::login).layer(axum::extract::DefaultBodyLimit::max(8 * 1024)))
         .route("/api/system/logout", post(crate::handlers::auth::logout))
         .route("/api/system/health", get(|| async { axum::Json(serde_json::json!({ "status": "ok" })) }))
+        .route("/api/system/sessions/revoke-others", post(crate::handlers::auth::revoke_other_sessions))
         // API key management (session-authenticated, admin only)
         .route("/api/system/api-keys",
             get(crate::handlers::api_keys::management::list_api_keys)
@@ -286,17 +360,23 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/system/api-keys/:id",
             delete(crate::handlers::api_keys::management::revoke_api_key)
             .put(crate::handlers::api_keys::management::update_api_key))
+        .route("/api/system/api-keys/:id/rotate",
+            post(crate::handlers::api_keys::management::rotate_api_key))
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::middleware::auth::auth_middleware))
+        .layer(axum::middleware::from_fn(crate::middleware::auth::security_headers))
         .layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024));
 
     // Public REST API v1 — authenticated via API key Bearer token
     let v1_router = Router::new()
         .route("/v1/system", get(crate::handlers::api_keys::v1::v1_system_info))
         .route("/v1/projects", get(crate::handlers::api_keys::v1::v1_list_projects))
+        .route("/v1/projects/:project_id", get(crate::handlers::api_keys::v1::v1_get_project))
+        .route("/v1/projects/:project_id/releases", get(crate::handlers::api_keys::v1::v1_list_releases))
         .route("/v1/projects/:project_id/issues",
             get(crate::handlers::api_keys::v1::v1_list_issues))
         .route("/v1/projects/:project_id/issues/:issue_id",
-            get(crate::handlers::api_keys::v1::v1_get_issue))
+            get(crate::handlers::api_keys::v1::v1_get_issue)
+                            .patch(crate::handlers::api_keys::v1::v1_update_issue_status))
         .route("/v1/projects/:project_id/issues/:issue_id/events",
             get(crate::handlers::api_keys::v1::v1_get_issue_events))
         .route("/v1/projects/:project_id/issues/:issue_id/events/:event_id",
@@ -330,7 +410,7 @@ async fn main() -> anyhow::Result<()> {
         .fallback(get(|req: axum::http::Request<axum::body::Body>| async move {
             let full_path = req.uri().path();
             let path = full_path.trim_start_matches('/');
-            
+
             tracing::debug!("FALLBACK_REQUEST: raw='{}', resolved='{}'", full_path, path);
 
             if path.is_empty() || path == "index.html" {
@@ -355,7 +435,7 @@ async fn main() -> anyhow::Result<()> {
                 tracing::debug!("SERVING_ASSET: path='{}', type='{}', size={}", path, content_type, asset.data.len());
                 let mut builder = axum::response::Response::builder()
                     .header("content-type", content_type);
-                
+
                 // Disable caching for HTML, CSS, and JS to prevent stale UI bundles on client updates
                 if path.ends_with(".js") || path.ends_with(".css") || path.ends_with(".html") {
                     builder = builder.header("cache-control", "no-cache, no-store, must-revalidate");
@@ -377,7 +457,7 @@ async fn main() -> anyhow::Result<()> {
                     .body(axum::body::Body::empty())
                     .unwrap();
             }
-            
+
             tracing::debug!("SPA_FALLBACK: path='{}' -> index.html", path);
             let index = Asset::get("index.html").expect("index.html not found");
             axum::response::Response::builder()
@@ -429,15 +509,13 @@ async fn main() -> anyhow::Result<()> {
     // Seed endpoint only available in debug builds (never shipped to production)
     #[cfg(debug_assertions)]
     let app = app.route("/api/system/seed", post(crate::handlers::seed::seed_test_data)
-        .layer(axum::middleware::from_fn_with_state(state.clone(), crate::middleware::auth::auth_middleware)))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), crate::middleware::auth::auth_middleware))
+        .layer(axum::middleware::from_fn(crate::middleware::auth::security_headers)))
         .with_state(state);
     #[cfg(not(debug_assertions))]
     let app = app.with_state(state);
-
-    let addr = "0.0.0.0:3000";
-    let listener = TcpListener::bind(addr).await?;
-    tracing::info!("FORTENLOG_LISTENING_ON: {}", addr);
-    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
-
-    Ok(())
+    app
 }
+
+#[cfg(test)]
+mod router_tests;

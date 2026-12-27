@@ -5,17 +5,44 @@ services:
     build: .
     container_name: fortenlog_server
     restart: always
+    # Non-root, capability-free runtime. SQLite only needs the /app/data volume.
+    user: "65534:65534"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 512m
+    cpus: 1.0
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
-      - "${PORT:-3000}:3000"
+      # Loopback only by default; set BIND_IP=0.0.0.0 only if remote access is intended.
+      - "${BIND_IP:-127.0.0.1}:${PORT:-3000}:3000"
     volumes:
-      - ./data:/app/data
+      # Named volume so the non-root container user (65534) owns a writable
+      # /app/data on every host. A host bind mount (e.g. ./data:/app/data)
+      # must be chown'd to 65534:65534 first or SQLite cannot create WAL files.
+      - fortenlog_data:/app/data
     environment:
       - RUST_LOG=info
       - FORTENLOG_DATABASE_URL=/app/data/fortenlog.db
       - FORTENLOG_DOMAIN=${DOMAIN:-localhost}
+      - FORTENLOG_ADMIN_USER=${FORTENLOG_ADMIN_USER:-admin}
+      - FORTENLOG_ADMIN_PASS=${FORTENLOG_ADMIN_PASS:-}
     healthcheck:
-      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:3000/api/system/health || exit 1"]
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/api/system/health || exit 1"]
       interval: 30s
-      timeout: 10s
+      timeout: 5s
+      start_period: 15s
       retries: 3
 
+volumes:
+  fortenlog_data:
+    driver: local

@@ -37,10 +37,25 @@ use uuid::Uuid;
 use crate::db::DbManager;
 
 pub async fn log_audit(db_manager: Arc<DbManager>, user: &str, action: &str, details: &str) {
+    write_audit(&db_manager, user, action, details);
+}
+
+/// Synchronous audit writer. Never pass secrets (passwords, tokens, cookies,
+/// session IDs, Authorization headers) in `details`.
+pub fn write_audit(db_manager: &DbManager, user: &str, action: &str, details: &str) {
     if let Ok(conn) = db_manager.get_system_conn() {
         let _ = conn.execute(
             "INSERT INTO audit_logs (id, user, action, details) VALUES (?1, ?2, ?3, ?4)",
-            params![Uuid::new_v4().to_string(), user, action, details],
+            params![
+                Uuid::new_v4().to_string(),
+                user,
+                action,
+                format!(
+                    "{} [utc={}]",
+                    details,
+                    chrono::Utc::now().to_rfc3339()
+                )
+            ],
         );
     }
 }
@@ -75,7 +90,7 @@ pub async fn clear_audit_logs(
         let conn = db.get_system_conn().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "DB Error".into()))?;
         let hash: String = conn.query_row("SELECT password_hash FROM users WHERE username = ?1", [&username], |row| row.get(0))
             .map_err(|_| (StatusCode::UNAUTHORIZED, "User not found".into()))?;
-        
+
         let parsed_hash = argon2::PasswordHash::new(&hash).map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Hash error".into()))?;
         if argon2::Argon2::default().verify_password(password.as_bytes(), &parsed_hash).is_err() {
             return Err((StatusCode::UNAUTHORIZED, "Invalid administrative password".into()));

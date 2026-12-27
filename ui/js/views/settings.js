@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { bufferToBase64, base64ToBuffer } from '../utils.js';
+import { bufferToBase64, base64ToBuffer, escapeHtml, escapeAttr } from '../utils.js';
 import { store } from '../store.js';
 
 export async function renderSettings(container) {
@@ -38,13 +38,13 @@ export async function renderSettings(container) {
                             <label class="text-secondary font-bold" style="font-size: 12px; display: block; margin-bottom: 8px;">MINIMUM STABILITY TARGET (%)</label>
                             <div style="display: flex; align-items: center; gap: 12px;">
                                 <input type="number" id="stability-target" class="code-block" style="width: 100px; height: 44px; padding: 0 16px; font-weight: 800; color: var(--text); background: var(--bg-sub); border: 1px solid var(--border);" 
-                                       value="${localStorage.getItem('fortenlog_stability_target') || '98.0'}" step="0.1" min="0" max="100">
+                                       value="${escapeAttr(localStorage.getItem('fortenlog_stability_target') || '98.0')}" step="0.1" min="0" max="100">
                                 <span style="font-weight: 800; color: var(--text-secondary);">%</span>
                             </div>
                         </div>
                         <p class="text-secondary" style="font-size: 13px; line-height: 1.5; margin: 0;">Releases with crash-free rates below this value will be flagged as <b style="color:var(--error)">CRITICAL</b> in the Analytics dashboard. Recommended: 99.5%.</p>
                     </div>
-                    <button class="btn btn-primary" onclick="saveAnalyticsSettings()" style="margin-top: 24px; height: 44px; padding: 0 24px; font-weight: 700; font-size: 13px;">Apply Thresholds</button>
+                    <button class="btn btn-primary" id="btn-apply-analytics-settings" style="margin-top: 24px; height: 44px; padding: 0 24px; font-weight: 700; font-size: 13px;">Apply Thresholds</button>
                 </div>
 
                 <!-- Notifications -->
@@ -58,12 +58,12 @@ export async function renderSettings(container) {
                                     <span class="font-bold">Email (SMTP)</span>
                                 </div>
                                 <label class="switch">
-                                    <input type="checkbox" ${settings.alert_channel_email === "true" ? "checked" : ""} onchange="toggleChannel('email', this.checked)">
+                                    <input type="checkbox" class="channel-toggle" data-channel="email" ${settings.alert_channel_email === "true" ? "checked" : ""}>
                                     <span class="slider round"></span>
                                 </label>
                             </div>
                             <p class="text-secondary" style="font-size: 12px; margin-bottom: 16px;">Critical anomaly reports sent to configured master address.</p>
-                            <button class="btn btn-sm" onclick="configureChannel('email')">Configure SMTP</button>
+                            <button class="btn btn-sm configure-channel" data-channel="email">Configure SMTP</button>
                         </div>
                         <div class="stat-card" style="background: var(--bg-sub); border: 1px solid var(--border); padding: 24px; border-radius: 12px;">
                             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
@@ -72,12 +72,12 @@ export async function renderSettings(container) {
                                     <span class="font-bold">Slack</span>
                                 </div>
                                 <label class="switch">
-                                    <input type="checkbox" ${settings.alert_channel_slack === "true" ? "checked" : ""} onchange="toggleChannel('slack', this.checked)">
+                                    <input type="checkbox" class="channel-toggle" data-channel="slack" ${settings.alert_channel_slack === "true" ? "checked" : ""}>
                                     <span class="slider round"></span>
                                 </label>
                             </div>
                             <p class="text-secondary" style="font-size: 12px; margin-bottom: 16px;">Post alerts to team channels via Incoming Webhooks.</p>
-                            <button class="btn btn-sm" onclick="configureChannel('slack')">Connect Workspace</button>
+                            <button class="btn btn-sm configure-channel" data-channel="slack">Connect Workspace</button>
                         </div>
                         <div class="stat-card" style="background: var(--bg-sub); border: 1px solid var(--border); padding: 24px; border-radius: 12px;">
                             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
@@ -86,12 +86,12 @@ export async function renderSettings(container) {
                                     <span class="font-bold">Webhook</span>
                                 </div>
                                 <label class="switch">
-                                    <input type="checkbox" ${settings.alert_channel_webhook === "true" ? "checked" : ""} onchange="toggleChannel('webhook', this.checked)">
+                                    <input type="checkbox" class="channel-toggle" data-channel="webhook" ${settings.alert_channel_webhook === "true" ? "checked" : ""}>
                                     <span class="slider round"></span>
                                 </label>
                             </div>
                             <p class="text-secondary" style="font-size: 12px; margin-bottom: 16px;">Send raw event payloads to custom HTTP endpoints.</p>
-                            <button class="btn btn-sm" onclick="configureChannel('webhook')">Setup Endpoint</button>
+                            <button class="btn btn-sm configure-channel" data-channel="webhook">Setup Endpoint</button>
                         </div>
                     </div>
                 </div>
@@ -111,20 +111,31 @@ export async function renderSettings(container) {
                     <div style="display: flex; gap: 32px; flex-wrap: wrap; font-size: 13px;">
                         <div>
                             <span style="color: var(--text-secondary); display: block; font-size: 10px; font-weight: 800; letter-spacing: 0.5px; text-transform: uppercase;">Software Version</span>
-                            <span style="font-family: 'Roboto Mono', monospace; font-weight: 800; color: var(--accent);">${settings._software_version || '0.1.0'}</span>
+                            <span style="font-family: 'Roboto Mono', monospace; font-weight: 800; color: var(--accent);">${escapeHtml(settings._software_version || 'unknown')}</span>
                         </div>
                         <div>
                             <span style="color: var(--text-secondary); display: block; font-size: 10px; font-weight: 800; letter-spacing: 0.5px; text-transform: uppercase;">Commit Signature</span>
-                            <span style="font-family: 'Roboto Mono', monospace; font-weight: 800; color: var(--text-primary); background: var(--bg-sub); padding: 2px 6px; border-radius: 4px; border: 1px solid var(--border);">${settings._build_commit || '81532e1d'}</span>
+                            <span style="font-family: 'Roboto Mono', monospace; font-weight: 800; color: var(--text-primary); background: var(--bg-sub); padding: 2px 6px; border-radius: 4px; border: 1px solid var(--border);">${escapeHtml(settings._build_commit || 'unknown')}</span>
                         </div>
                         <div>
                             <span style="color: var(--text-secondary); display: block; font-size: 10px; font-weight: 800; letter-spacing: 0.5px; text-transform: uppercase;">Compilation/Update Date</span>
-                            <span style="font-family: 'Roboto Mono', monospace; font-weight: 800; color: var(--text-primary);">${settings._build_date || '2026-05-18 13:44:15'}</span>
+                            <span style="font-family: 'Roboto Mono', monospace; font-weight: 800; color: var(--text-primary);">${escapeHtml(settings._build_date || 'unknown')}</span>
                         </div>
                     </div>
                 </div>
             </div>
         </div>`;
+
+    const applyBtn = container.querySelector('#btn-apply-analytics-settings');
+    if (applyBtn) applyBtn.onclick = () => window.saveAnalyticsSettings();
+
+    container.querySelectorAll('.channel-toggle').forEach(cb => {
+        cb.addEventListener('change', () => window.toggleChannel(cb.getAttribute('data-channel'), cb.checked));
+    });
+
+    container.querySelectorAll('.configure-channel').forEach(btn => {
+        btn.addEventListener('click', () => window.configureChannel(btn.getAttribute('data-channel')));
+    });
 }
 
 window.saveAnalyticsSettings = async () => {
@@ -171,7 +182,7 @@ export async function renderSecurityProfile(container) {
                             <input type="password" id="new-pwd" class="code-block" style="width: 100%; height: 44px; padding: 0 16px; font-size: 14px;" placeholder="Min 12 characters">
                         </div>
                     </div>
-                    <button class="btn btn-primary" onclick="updateMasterPassword()" style="margin-top: 24px; padding: 0 32px; font-size: 13px; font-weight: 700; height: 44px;">Save Security Changes</button>
+                    <button class="btn btn-primary" id="btn-update-master-password" style="margin-top: 24px; padding: 0 32px; font-size: 13px; font-weight: 700; height: 44px;">Save Security Changes</button>
                 </div>
 
                 <!-- Multi-Factor Authentication -->
@@ -181,8 +192,8 @@ export async function renderSecurityProfile(container) {
                         <div style="flex: 1; min-width: 300px;">
                             <p class="text-secondary" style="margin-bottom: 24px; font-size: 13px; line-height: 1.5; margin-top: 0;">Add an extra layer of security to your administrator identity by using a TOTP authenticator app or registering a hardware security key.</p>
                             <div style="display: flex; gap: 12px; flex-wrap: wrap;">
-                                <button class="btn" onclick="setup2FA()" style="height: 44px; padding: 0 20px; font-weight: 600;">Configure TOTP Authenticator</button>
-                                <button class="btn" onclick="registerPasskey()" style="height: 44px; padding: 0 20px; font-weight: 600; border-color: var(--accent); color: var(--accent);">Register Hardware Key (WebAuthn)</button>
+                                <button class="btn" id="btn-setup-2fa" style="height: 44px; padding: 0 20px; font-weight: 600;">Configure TOTP Authenticator</button>
+                                <button class="btn" id="btn-register-passkey" style="height: 44px; padding: 0 20px; font-weight: 600; border-color: var(--accent); color: var(--accent);">Register Hardware Key (WebAuthn)</button>
                             </div>
                         </div>
                         <div id="2fa-status" style="padding: 24px; background: rgba(0, 184, 148, 0.05); border: 1px solid rgba(0, 184, 148, 0.2); border-radius: 16px; min-width: 280px; flex-shrink: 0;">
@@ -215,6 +226,13 @@ export async function renderSecurityProfile(container) {
             </div>
         </div>
     `;
+
+    const pwdBtn = container.querySelector('#btn-update-master-password');
+    if (pwdBtn) pwdBtn.onclick = () => window.updateMasterPassword();
+    const twoFaBtn = container.querySelector('#btn-setup-2fa');
+    if (twoFaBtn) twoFaBtn.onclick = () => window.setup2FA();
+    const passkeyBtn = container.querySelector('#btn-register-passkey');
+    if (passkeyBtn) passkeyBtn.onclick = () => window.registerPasskey();
 }
 
 window.updateMasterPassword = async () => {
@@ -222,9 +240,10 @@ window.updateMasterPassword = async () => {
     const new_password = document.getElementById('new-pwd').value;
     const res = await api('/api/system/security/password', { method: 'POST', body: JSON.stringify({ current_password, new_password }) });
     if (res.status === 200) {
-        alert('Master password updated.');
+        localStorage.removeItem('logged_in');
         localStorage.removeItem('password_change_required');
-        window.location.reload();
+        alert('Password updated. All sessions signed out. Please sign in again.');
+        window.location.replace('/');
     } else {
         alert(res.error || 'Failed to update password. Check current password and strength requirements.');
     }
@@ -243,13 +262,13 @@ window.setup2FA = async () => {
                         <div id="mfa-qrcode" style="width: 200px; height: 200px; background: white; margin: 0 auto 20px; display: flex; align-items: center; justify-content: center; border-radius: 12px; padding: 10px; box-shadow: 0 4px 12px rgba(0,0,0,0.1);"></div>
                         <div style="margin-bottom: 20px; padding: 10px; background: var(--bg-sub); border: 1px dashed var(--border); border-radius: 8px;">
                             <span style="font-size: 11px; text-transform: uppercase; color: var(--text-secondary); display: block; margin-bottom: 4px; letter-spacing: 0.5px;">Secret Key (Manual Entry)</span>
-                            <code style="font-size: 14px; font-weight: 700; color: var(--text-primary); user-select: all; word-break: break-all; letter-spacing: 1px;">${secret}</code>
+                            <code style="font-size: 14px; font-weight: 700; color: var(--text-primary); user-select: all; word-break: break-all; letter-spacing: 1px;">${escapeHtml(secret)}</code>
                         </div>
                         <p style="font-size: 13px; color: var(--text-secondary); margin-bottom: 24px;">Scan this QR code with Google Authenticator or Authy, or manually enter the secret key, then input the 6-digit code below.</p>
                         <input type="text" id="totp-code" maxlength="6" placeholder="000000" style="width: 140px; height: 44px; text-align: center; font-size: 24px; letter-spacing: 4px; font-weight: 800; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-sub); color: var(--text-primary);">
                         <div style="margin-top: 32px; display: flex; gap: 12px; justify-content: center;">
                             <button class="btn btn-primary" id="btn-totp-verify">Verify & Enable</button>
-                            <button class="btn" onclick="closeModal()">Cancel</button>
+                            <button class="btn" data-action="close-modal">Cancel</button>
                         </div>
                     </div>
                 `,
@@ -265,7 +284,10 @@ window.setup2FA = async () => {
                             correctLevel: window.QRCode.CorrectLevel.M
                         });
                     } else if (qrContainer) {
-                        qrContainer.innerHTML = `<div style="font-size: 10px; color: black; word-break: break-all; padding: 10px;">${uri}</div>`;
+                        const div = document.createElement('div');
+                        div.style.cssText = 'font-size: 10px; color: black; word-break: break-all; padding: 10px;';
+                        div.textContent = uri || '';
+                        qrContainer.replaceChildren(div);
                     }
 
                     content.querySelector('#btn-totp-verify').onclick = async () => {
@@ -387,23 +409,23 @@ window.configureChannel = async (channel) => {
     if (channel === 'email') {
         html = `
             <div style="display: flex; flex-direction: column; gap: 16px;">
-                <div><label class="font-bold" style="font-size: 11px;">SMTP SERVER</label><input type="text" id="cfg-smtp-server" class="code-block" style="width:100%" value="${settings.smtp_server}"></div>
-                <div><label class="font-bold" style="font-size: 11px;">PORT</label><input type="text" id="cfg-smtp-port" class="code-block" style="width:100%" value="${settings.smtp_port}"></div>
-                <div><label class="font-bold" style="font-size: 11px;">RECIPIENT ADDRESS</label><input type="email" id="cfg-smtp-recipient" class="code-block" style="width:100%" value="${settings.smtp_recipient}"></div>
+                <div><label class="font-bold" style="font-size: 11px;">SMTP SERVER</label><input type="text" id="cfg-smtp-server" class="code-block" style="width:100%" value="${escapeAttr(settings.smtp_server)}"></div>
+                <div><label class="font-bold" style="font-size: 11px;">PORT</label><input type="text" id="cfg-smtp-port" class="code-block" style="width:100%" value="${escapeAttr(settings.smtp_port)}"></div>
+                <div><label class="font-bold" style="font-size: 11px;">RECIPIENT ADDRESS</label><input type="email" id="cfg-smtp-recipient" class="code-block" style="width:100%" value="${escapeAttr(settings.smtp_recipient)}"></div>
                 <button class="btn btn-primary" id="btn-save-smtp">Save SMTP Settings</button>
             </div>
         `;
     } else if (channel === 'slack') {
         html = `
             <div style="display: flex; flex-direction: column; gap: 16px;">
-                <div><label class="font-bold" style="font-size: 11px;">SLACK WEBHOOK URL</label><input type="text" id="cfg-slack-url" class="code-block" style="width:100%" value="${settings.slack_webhook_url}" placeholder="https://hooks.slack.com/services/..."></div>
+                <div><label class="font-bold" style="font-size: 11px;">SLACK WEBHOOK URL</label><input type="text" id="cfg-slack-url" class="code-block" style="width:100%" value="${escapeAttr(settings.slack_webhook_url)}" placeholder="https://hooks.slack.com/services/..."></div>
                 <button class="btn btn-primary" id="btn-save-slack">Save Configuration</button>
             </div>
         `;
     } else {
         html = `
             <div style="display: flex; flex-direction: column; gap: 16px;">
-                <div><label class="font-bold" style="font-size: 11px;">ENDPOINT URL</label><input type="text" id="cfg-webhook-url" class="code-block" style="width:100%" value="${settings.webhook_endpoint_url}" placeholder="https://my-server.com/alerts"></div>
+                <div><label class="font-bold" style="font-size: 11px;">ENDPOINT URL</label><input type="text" id="cfg-webhook-url" class="code-block" style="width:100%" value="${escapeAttr(settings.webhook_endpoint_url)}" placeholder="https://my-server.com/alerts"></div>
                 <button class="btn btn-primary" id="btn-save-webhook">Save Configuration</button>
             </div>
         `;

@@ -1,6 +1,6 @@
 import { store } from '../store.js';
 import { api } from '../api.js';
-import { escapeHtml } from '../utils.js';
+import { escapeHtml, escapeAttr } from '../utils.js';
 
 let exploreEventsCache = [];
 
@@ -22,9 +22,9 @@ export async function renderExplore(container) {
                     <p style="color: var(--text-secondary); margin-top: 4px;">Search, filter, and page through raw telemetry logs in real-time.</p>
                 </div>
                 <div style="display: flex; gap: 10px; align-items: center;">
-                    <button class="btn btn-danger" id="bulk-delete-btn" style="display: none; align-items: center; gap: 6px; font-weight: 700;" onclick="bulkDeleteSelectedEvents()">Delete Selected</button>
+                    <button class="btn btn-danger" id="bulk-delete-btn" style="display: none; align-items: center; gap: 6px; font-weight: 700;">Delete Selected</button>
                     <button class="btn" id="explore-refresh">Refresh Data</button>
-                    <button class="btn btn-primary" onclick="exportExplorerDataFromExplorer()">Export Results (CSV)</button>
+                    <button class="btn btn-primary" id="explore-export-btn">Export Results (CSV)</button>
                 </div>
             </div>
 
@@ -64,7 +64,7 @@ export async function renderExplore(container) {
                 <table class="issue-table">
                     <thead>
                         <tr>
-                            <th style="width: 40px; padding: 12px 16px; text-align: center;"><input type="checkbox" id="master-select" onclick="toggleSelectAllEvents(this)"></th>
+                            <th style="width: 40px; padding: 12px 16px; text-align: center;"><input type="checkbox" id="master-select"></th>
                             <th style="width: 160px; padding: 12px 16px;">TIME</th>
                             <th style="padding: 12px 16px;">EVENT / TITLE</th>
                             <th style="width: 120px; padding: 12px 16px;">PROJECT</th>
@@ -110,6 +110,37 @@ export async function renderExplore(container) {
     const refreshBtn = container.querySelector('#explore-refresh');
     const pagInfo = container.querySelector('#explore-pagination-info');
     const pagButtons = container.querySelector('#explore-pagination-buttons');
+    const masterSelect = container.querySelector('#master-select');
+    const bulkDeleteBtn = container.querySelector('#bulk-delete-btn');
+    const exportBtn = container.querySelector('#explore-export-btn');
+
+    if (masterSelect) {
+        masterSelect.addEventListener('change', (e) => window.toggleSelectAllEvents(e.target));
+    }
+    if (bulkDeleteBtn) {
+        bulkDeleteBtn.addEventListener('click', () => window.bulkDeleteSelectedEvents());
+    }
+    if (exportBtn) {
+        exportBtn.addEventListener('click', () => window.exportExplorerDataFromExplorer());
+    }
+    if (tbody) {
+        tbody.addEventListener('click', (e) => {
+            if (e.target.closest('input, button, a, label')) return;
+            const row = e.target.closest('tr[data-event-id]');
+            if (row) window.openEventDetailsModal(row.getAttribute('data-event-id'));
+        });
+        tbody.addEventListener('change', (e) => {
+            if (e.target.classList.contains('event-checkbox')) window.updateBulkDeleteButtonState();
+        });
+    }
+    if (pagButtons) {
+        pagButtons.addEventListener('click', (e) => {
+            const btn = e.target.closest('[data-page]');
+            if (!btn || btn.disabled) return;
+            const page = parseInt(btn.getAttribute('data-page'), 10);
+            if (!isNaN(page)) window.changeExplorePage(page);
+        });
+    }
 
     // Restore bookmarks/filters
     if (window.pendingExplorerFilters) {
@@ -158,17 +189,17 @@ export async function renderExplore(container) {
             }
 
             tbody.innerHTML = events.map(e => {
-                const tsFormatted = e.timestamp 
-                    ? e.timestamp.replace('T', ' ').split('.')[0] 
+                const tsFormatted = typeof e.timestamp === 'string'
+                    ? e.timestamp.replace('T', ' ').split('.')[0]
                     : 'Unknown Time';
                 
                 return `
-                    <tr class="issue-row" onclick="openEventDetailsModal('${e.id}')">
-                        <td style="padding: 12px 16px; text-align: center;" onclick="event.stopPropagation();">
-                            <input type="checkbox" class="event-checkbox" data-id="${e.id}" data-project-id="${e.project_id}" onclick="updateBulkDeleteButtonState()">
+                    <tr class="issue-row" data-event-id="${escapeAttr(e.id)}">
+                        <td style="padding: 12px 16px; text-align: center;">
+                            <input type="checkbox" class="event-checkbox" data-id="${escapeAttr(e.id)}" data-project-id="${escapeAttr(e.project_id)}">
                         </td>
                         <td style="font-size: 11px; color: var(--text-secondary); font-family: 'Roboto Mono', monospace; padding: 12px 16px;">
-                            ${tsFormatted}
+                            ${escapeHtml(tsFormatted)}
                         </td>
                         <td style="padding: 12px 16px;">
                             <div style="font-weight: 800; font-size: 13px; margin-bottom: 4px;">${escapeHtml(e.title || 'Untitled Event')}</div>
@@ -179,7 +210,7 @@ export async function renderExplore(container) {
                         </td>
                         <td style="padding: 12px 16px;">
                             <span class="tag-badge" style="background: ${e.event_type === 'sentry' ? 'rgba(214,48,49,0.1)' : 'rgba(0,184,148,0.1)'}; color: ${e.event_type === 'sentry' ? '#d63031' : '#00b894'}; font-weight: 800; font-size: 10px;">
-                                ${escapeHtml(e.event_type.toUpperCase())}
+                                ${escapeHtml(String(e.event_type || '').toUpperCase())}
                             </span>
                         </td>
                         <td style="padding: 12px 16px;">
@@ -206,7 +237,7 @@ export async function renderExplore(container) {
             let btnHtml = '';
 
             // Previous Button
-            btnHtml += `<button class="btn btn-sm" ${currentPage === 1 ? 'disabled' : ''} onclick="changeExplorePage(${currentPage - 1})" style="padding: 0 10px; height: 28px; line-height: 26px;">&laquo; Prev</button>`;
+            btnHtml += `<button class="btn btn-sm" ${currentPage === 1 ? 'disabled' : ''} data-page="${currentPage - 1}" style="padding: 0 10px; height: 28px; line-height: 26px;">&laquo; Prev</button>`;
 
             // Page numbers
             const maxVisible = 5;
@@ -217,26 +248,26 @@ export async function renderExplore(container) {
             }
 
             if (startPage > 1) {
-                btnHtml += `<button class="btn btn-sm" onclick="changeExplorePage(1)" style="padding: 0 8px; height: 28px; line-height: 26px;">1</button>`;
+                btnHtml += `<button class="btn btn-sm" data-page="1" style="padding: 0 8px; height: 28px; line-height: 26px;">1</button>`;
                 if (startPage > 2) btnHtml += `<span style="color: var(--text-secondary); padding: 0 4px;">...</span>`;
             }
 
             for (let p = startPage; p <= endPage; p++) {
-                btnHtml += `<button class="btn btn-sm" onclick="changeExplorePage(${p})" style="padding: 0 8px; height: 28px; line-height: 26px; ${currentPage === p ? 'background: var(--accent); color: white; border-color: var(--accent);' : ''}">${p}</button>`;
+                btnHtml += `<button class="btn btn-sm" data-page="${p}" style="padding: 0 8px; height: 28px; line-height: 26px; ${currentPage === p ? 'background: var(--accent); color: white; border-color: var(--accent);' : ''}">${p}</button>`;
             }
 
             if (endPage < totalPages) {
                 if (endPage < totalPages - 1) btnHtml += `<span style="color: var(--text-secondary); padding: 0 4px;">...</span>`;
-                btnHtml += `<button class="btn btn-sm" onclick="changeExplorePage(${totalPages})" style="padding: 0 8px; height: 28px; line-height: 26px;">${totalPages}</button>`;
+                btnHtml += `<button class="btn btn-sm" data-page="${totalPages}" style="padding: 0 8px; height: 28px; line-height: 26px;">${totalPages}</button>`;
             }
 
             // Next Button
-            btnHtml += `<button class="btn btn-sm" ${currentPage === totalPages ? 'disabled' : ''} onclick="changeExplorePage(${currentPage + 1})" style="padding: 0 10px; height: 28px; line-height: 26px;">Next &raquo;</button>`;
+            btnHtml += `<button class="btn btn-sm" ${currentPage === totalPages ? 'disabled' : ''} data-page="${currentPage + 1}" style="padding: 0 10px; height: 28px; line-height: 26px;">Next &raquo;</button>`;
 
             pagButtons.innerHTML = btnHtml;
 
         } catch (err) {
-            tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; padding: 60px; color: var(--error);">Query failed: ${err.message}</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; padding: 60px; color: var(--error);">Query failed: ${escapeHtml(err.message || err)}</td></tr>`;
             pagInfo.innerText = `Showing 0-0 of 0 events`;
             pagButtons.innerHTML = '';
         }
@@ -301,7 +332,7 @@ window.bulkDeleteSelectedEvents = async () => {
 
         for (const [projectId, eventIds] of Object.entries(projectBatches)) {
             const promises = eventIds.map(eId => 
-                api(`/api/projects/${projectId}/events/${eId}`, { method: 'DELETE' })
+                api(`/api/projects/${encodeURIComponent(projectId)}/events/${encodeURIComponent(eId)}`, { method: 'DELETE' })
             );
             const results = await Promise.all(promises);
             results.forEach(res => {
@@ -381,7 +412,7 @@ window.openEventDetailsModal = async (eventId) => {
 
     // 2. Fetch the fully decompressed raw payload asynchronously
     try {
-        const { data: fullEvent } = await api(`/api/projects/${e.project_id}/issues/none/events/${e.id}`);
+        const { data: fullEvent } = await api(`/api/projects/${encodeURIComponent(e.project_id)}/issues/none/events/${encodeURIComponent(e.id)}`);
         const modalContainer = document.getElementById('event-modal-content');
         if (!modalContainer) return; // Modal was closed before loading completed
 
@@ -394,15 +425,15 @@ window.openEventDetailsModal = async (eventId) => {
             <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px;">
                 <div class="card" style="background: var(--bg-sub); padding: 16px; border-radius: 8px; border: 1px solid var(--border);">
                     <div style="font-size: 10px; font-weight: 800; color: var(--text-secondary); text-transform: uppercase;">Event Type</div>
-                    <div style="font-size: 18px; font-weight: 900; color: var(--accent); margin-top: 4px;">${mergedEvent.event_type.toUpperCase()}</div>
+                    <div style="font-size: 18px; font-weight: 900; color: var(--accent); margin-top: 4px;">${escapeHtml(String(mergedEvent.event_type || '').toUpperCase())}</div>
                 </div>
                 <div class="card" style="background: var(--bg-sub); padding: 16px; border-radius: 8px; border: 1px solid var(--border);">
                     <div style="font-size: 10px; font-weight: 800; color: var(--text-secondary); text-transform: uppercase;">Project Target</div>
-                    <div style="font-size: 18px; font-weight: 900; color: var(--text-primary); margin-top: 4px;">${mergedEvent.project_id}</div>
+                    <div style="font-size: 18px; font-weight: 900; color: var(--text-primary); margin-top: 4px;">${escapeHtml(mergedEvent.project_id)}</div>
                 </div>
                 <div class="card" style="background: var(--bg-sub); padding: 16px; border-radius: 8px; border: 1px solid var(--border);">
                     <div style="font-size: 10px; font-weight: 800; color: var(--text-secondary); text-transform: uppercase;">Origin IP & Region</div>
-                    <div style="font-size: 14px; font-weight: 800; color: var(--text-primary); margin-top: 6px;">${mergedEvent.ip_address || '---'} (${mergedEvent.region || 'Unknown'})</div>
+                    <div style="font-size: 14px; font-weight: 800; color: var(--text-primary); margin-top: 6px;">${escapeHtml(mergedEvent.ip_address || '---')} (${escapeHtml(mergedEvent.region || 'Unknown')})</div>
                 </div>
             </div>
 
@@ -412,23 +443,23 @@ window.openEventDetailsModal = async (eventId) => {
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px 24px; font-size: 13px; font-weight: 600;">
                     <div style="display: flex; justify-content: space-between;">
                         <span style="color: var(--text-secondary);">Event ID:</span>
-                        <span style="font-family: monospace; color: var(--text-primary);">${mergedEvent.id}</span>
+                        <span style="font-family: monospace; color: var(--text-primary);">${escapeHtml(mergedEvent.id)}</span>
                     </div>
                     <div style="display: flex; justify-content: space-between;">
                         <span style="color: var(--text-secondary);">Timestamp:</span>
-                        <span style="color: var(--text-primary);">${new Date(mergedEvent.timestamp).toLocaleString()}</span>
+                        <span style="color: var(--text-primary);">${escapeHtml(new Date(mergedEvent.timestamp).toLocaleString())}</span>
                     </div>
                     <div style="display: flex; justify-content: space-between;">
                         <span style="color: var(--text-secondary);">Operating System:</span>
-                        <span style="color: var(--text-primary);">${mergedEvent.os || 'Unknown OS'}</span>
+                        <span style="color: var(--text-primary);">${escapeHtml(mergedEvent.os || 'Unknown OS')}</span>
                     </div>
                     <div style="display: flex; justify-content: space-between;">
                         <span style="color: var(--text-secondary);">Browser / Client:</span>
-                        <span style="color: var(--text-primary);">${mergedEvent.browser || 'Unknown Client'}</span>
+                        <span style="color: var(--text-primary);">${escapeHtml(mergedEvent.browser || 'Unknown Client')}</span>
                     </div>
                     <div style="display: flex; justify-content: space-between; grid-column: span 2;">
                         <span style="color: var(--text-secondary); margin-right: 15px;">Associated Issue ID:</span>
-                        ${mergedEvent.issue_id ? `<span style="color: var(--accent); cursor: pointer; text-decoration: underline; font-weight: bold;" data-issue-id="${escapeHtml(mergedEvent.issue_id)}" data-project-id="${escapeHtml(mergedEvent.project_id)}" onclick="window.closeEventModalAndNavigateToIssue(this.getAttribute('data-issue-id'), this.getAttribute('data-project-id'))">${escapeHtml(mergedEvent.issue_id)}</span>` : '<span style="color: var(--text-secondary);">None</span>'}
+                        ${mergedEvent.issue_id ? `<span style="color: var(--accent); cursor: pointer; text-decoration: underline; font-weight: bold;" data-action="open-issue-from-event" data-issue-id="${escapeAttr(mergedEvent.issue_id)}" data-project-id="${escapeAttr(mergedEvent.project_id)}">${escapeHtml(mergedEvent.issue_id)}</span>` : '<span style="color: var(--text-secondary);">None</span>'}
                     </div>
                 </div>
             </div>
@@ -437,18 +468,30 @@ window.openEventDetailsModal = async (eventId) => {
             <div class="card" style="padding: 20px; border-radius: 8px; border: 1px solid var(--border); background: #0c0c0e;">
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
                     <h3 style="margin: 0; font-size: 14px; font-weight: 800; text-transform: uppercase; color: var(--accent);">Raw Payload Data (Decompressed)</h3>
-                    <button class="btn btn-xs" onclick="copyEventRawPayload(this)" style="padding: 2px 8px; font-size: 11px;">Copy JSON</button>
+                    <button class="btn btn-xs" type="button" data-action="copy-event-raw" style="padding: 2px 8px; font-size: 11px;">Copy JSON</button>
                 </div>
                 <pre id="raw-payload-code" style="margin: 0; font-family: 'Roboto Mono', monospace; font-size: 11px; color: #a29bfe; overflow-x: auto; white-space: pre-wrap; word-break: break-all; max-height: 280px; background: rgba(0,0,0,0.3); padding: 12px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.05);">${escapeHtml(JSON.stringify(mergedEvent, null, 4))}</pre>
             </div>
         `;
+        modalContainer.addEventListener('click', (e) => {
+            const actionEl = e.target.closest('[data-action]');
+            if (!actionEl) return;
+            const action = actionEl.getAttribute('data-action');
+            if (action === 'open-issue-from-event') {
+                e.preventDefault();
+                window.closeEventModalAndNavigateToIssue(actionEl.getAttribute('data-issue-id'), actionEl.getAttribute('data-project-id'));
+            } else if (action === 'copy-event-raw') {
+                e.preventDefault();
+                window.copyEventRawPayload(actionEl);
+            }
+        });
     } catch (err) {
         const modalContainer = document.getElementById('event-modal-content');
         if (modalContainer) {
             modalContainer.innerHTML = `
                 <div class="alert alert-danger" style="margin: 0;">
                     <h4 style="margin: 0 0 8px 0; font-weight: 800;">Decompression Error</h4>
-                    <p style="margin: 0; font-size: 13px;">Failed to retrieve and decompress telemetry event payload from database. Error details: ${err.message || err}</p>
+                    <p style="margin: 0; font-size: 13px;">Failed to retrieve and decompress telemetry event payload from database. Error details: ${escapeHtml(err.message || err)}</p>
                 </div>
             `;
         }

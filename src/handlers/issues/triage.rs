@@ -8,6 +8,7 @@ use tokio::task;
 use argon2::PasswordVerifier;
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateIssueRequest {
     pub status: Option<String>,
     pub is_suppressed: Option<bool>,
@@ -23,6 +24,24 @@ pub async fn update_issue(
     if !crate::handlers::auth::check_project_access(&state, &claims, &project_id).await {
         return Err(StatusCode::FORBIDDEN);
     }
+    if payload.status.is_none() && payload.is_suppressed.is_none() && payload.resolved_in_version.is_none() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if let Some(ref status) = payload.status {
+        if !matches!(status.as_str(), "resolved" | "unhandled") {
+            return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        }
+    }
+    let resolved_version = payload.resolved_in_version.as_deref().map(str::trim).map(str::to_string);
+    if let Some(ref version) = resolved_version {
+        if version.is_empty() || version.len() > 128 || version.chars().any(|c| c.is_control()) {
+            return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        }
+    }
+    let status_audit = payload.status.clone();
+    let suppressed_audit = payload.is_suppressed;
+    let version_audit = resolved_version.clone();
+    let issue_id = id.clone();
     let db = Arc::clone(&state.db_manager);
     let pool = db.get_project_pool(&project_id).map_err(|_| StatusCode::NOT_FOUND)?;
 
@@ -39,12 +58,12 @@ pub async fn update_issue(
                 query.push_str(", is_suppressed = ?");
                 params.push((if suppressed { 1 } else { 0 }).into());
             }
-            if let Some(version) = &payload.resolved_in_version {
+            if let Some(version) = &resolved_version {
                 query.push_str(", resolved_in_version = ?");
                 params.push(version.clone().into());
             }
             query.push_str(" WHERE id = ?");
-            params.push(id.clone().into());
+            params.push(issue_id.into());
 
             if conn.execute(&query, rusqlite::params_from_iter(params)).unwrap_or(0) > 0 {
                 return true;
@@ -55,6 +74,15 @@ pub async fn update_issue(
 
     if affected {
         state.db_manager.invalidate_dashboard_cache(&project_id).await;
+        crate::handlers::settings_audit::log_audit(
+            state.db_manager.clone(),
+            &claims.sub,
+            "UPDATE_ISSUE",
+            &format!(
+                "project={}, issue={}, status={}, suppressed={:?}, resolved_in_version={:?}",
+                project_id, id, status_audit.as_deref().unwrap_or(""), suppressed_audit, version_audit
+            ),
+        ).await;
         Ok(Json(json!({ "status": "ok" })))
     } else {
         Err(StatusCode::NOT_FOUND)
@@ -143,7 +171,7 @@ pub async fn clear_project_data(
         let conn = db.get_system_conn().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "DB Error".into()))?;
         let hash: String = conn.query_row("SELECT password_hash FROM users WHERE username = ?1", [&username], |row| row.get(0))
             .map_err(|_| (StatusCode::UNAUTHORIZED, "User not found".into()))?;
-        
+
         let parsed_hash = argon2::PasswordHash::new(&hash).map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Hash error".into()))?;
         if argon2::Argon2::default().verify_password(password.as_bytes(), &parsed_hash).is_err() {
             return Err((StatusCode::UNAUTHORIZED, "Invalid administrative password".into()));
@@ -155,7 +183,7 @@ pub async fn clear_project_data(
         tx.execute("DELETE FROM events", []).map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Purge failed".into()))?;
         tx.execute("DELETE FROM issues", []).map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Purge failed".into()))?;
         tx.commit().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Commit failed".into()))?;
-        
+
         Ok(StatusCode::OK)
     }).await.map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Runtime error".into()))?;
 

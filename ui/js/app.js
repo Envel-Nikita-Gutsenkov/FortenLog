@@ -1,9 +1,124 @@
 import { store, updateStore } from './store.js';
 import { refreshData, api } from './api.js';
 import { auth } from './auth.js';
-import { bufferToBase64, base64ToBuffer, escapeHtml } from './utils.js';
+import { bufferToBase64, base64ToBuffer, escapeHtml, escapeAttr } from './utils.js';
 
 window.store = store;
+
+// --- URL Routing ---
+const ROUTE_SEGMENTS = {
+    issues: 'issues',
+    issue_detail: 'issues',
+    analytics: 'analytics',
+    explore: 'explore',
+    explorer: 'explore',
+    dashboard_builder: 'dashboards',
+    projects: 'projects',
+    storage: 'storage',
+    users: 'users',
+    uptime: 'uptime',
+    audit: 'audit',
+    docs: 'docs',
+    settings: 'settings',
+    security_profile: 'security',
+    performance: 'performance',
+    api_keys: 'api-keys',
+};
+
+const SEGMENT_PATHS = {
+    issues: 'issues',
+    analytics: 'analytics',
+    explore: 'explore',
+    explorer: 'explore',
+    dashboard_builder: 'dashboard_builder',
+    dashboards: 'dashboard_builder',
+    projects: 'projects',
+    storage: 'storage',
+    users: 'users',
+    uptime: 'uptime',
+    audit: 'audit',
+    docs: 'docs',
+    settings: 'settings',
+    security: 'security_profile',
+    security_profile: 'security_profile',
+    performance: 'performance',
+    api_keys: 'api_keys',
+    'api-keys': 'api_keys',
+};
+
+function buildRouteUrl(path) {
+    const issueId = path === 'issue_detail' ? store.currentIssueId : null;
+    const issueProjectId = store.currentIssueProjectId;
+    const segment = ROUTE_SEGMENTS[path] || 'issues';
+    const params = new URLSearchParams();
+
+    if (issueId) {
+        params.set('issue', issueId);
+        if (issueProjectId && issueProjectId !== 'all') params.set('issueProject', issueProjectId);
+    }
+    if (store.currentProjectId && store.currentProjectId !== 'all' && store.currentProjectId !== 'none') {
+        params.set('project', store.currentProjectId);
+    }
+
+    const query = params.toString();
+    return `/${segment}${query ? `?${query}` : ''}`;
+}
+
+function parseRouteLocation() {
+    const rawPath = window.location.pathname.replace(/^\/+|\/+$/g, '');
+    const segment = rawPath.split('/')[0];
+    let path = SEGMENT_PATHS[segment] || 'issues';
+    const params = new URLSearchParams(window.location.search);
+    let issueId = null;
+    let issueProjectId = null;
+
+    if (path === 'issues' && params.get('issue')) {
+        path = 'issue_detail';
+        issueId = params.get('issue');
+        issueProjectId = params.get('issueProject');
+    }
+
+    return { path, issueId, issueProjectId, projectId: params.get('project') };
+}
+
+function syncUrl(mode = 'push') {
+    const url = buildRouteUrl(store.currentPath || 'issues');
+    const current = window.location.pathname + window.location.search;
+    if (current === url) return;
+    if (mode === 'replace') {
+        window.history.replaceState({}, '', url);
+    } else {
+        window.history.pushState({}, '', url);
+    }
+}
+
+function restoreRouteFromLocation() {
+    const route = parseRouteLocation();
+    store.currentPath = route.path;
+    if (route.projectId) store.currentProjectId = route.projectId;
+    if (route.issueId) store.currentIssueId = route.issueId;
+    if (route.issueProjectId) store.currentIssueProjectId = route.issueProjectId;
+    syncUrl('replace');
+}
+
+window.addEventListener('popstate', () => {
+    const route = parseRouteLocation();
+    const nextProjectId = route.projectId || 'all';
+    const projectChanged = nextProjectId !== store.currentProjectId;
+
+    store.currentPath = route.path;
+    store.currentProjectId = nextProjectId;
+    store.currentIssueId = route.issueId || null;
+    store.currentIssueProjectId = route.issueProjectId || null;
+
+    if (projectChanged) {
+        renderProjectDropdown();
+        refreshData();
+    } else {
+        render();
+    }
+    renderSavedViews();
+});
 
 // --- Global Navigation ---
 window.navigate = (path, params = {}) => {
@@ -11,11 +126,94 @@ window.navigate = (path, params = {}) => {
     window.dispatchEvent(new CustomEvent('navigate', { detail: { path, ...params } }));
 };
 
+// --- Global delegated DOM listeners (CSP-safe: no inline event attributes) ---
+function setupGlobalListeners() {
+    document.addEventListener('click', (e) => {
+        const actionEl = e.target.closest('[data-action]');
+        if (actionEl) {
+            const action = actionEl.dataset.action;
+            if (action === 'logout') {
+                e.preventDefault();
+                Promise.resolve(auth.logout()).catch(err => console.error('[Logout]', err));
+                return;
+            }
+            if (action === 'export-data') {
+                e.preventDefault();
+                window.exportData();
+                return;
+            }
+            if (action === 'refresh-data') {
+                e.preventDefault();
+                window.refreshData();
+                return;
+            }
+            if (action === 'toggle-theme') {
+                e.preventDefault();
+                if (window.toggleTheme) window.toggleTheme();
+                return;
+            }
+            if (action === 'close-modal') {
+                e.preventDefault();
+                window.closeModal();
+                return;
+            }
+            if (action === 'drill-down') {
+                e.preventDefault();
+                const issueId = actionEl.dataset.issueId;
+                const projectId = actionEl.dataset.projectId;
+                window.closeModal();
+                window.navigate('issue_detail', { issueId, projectId });
+                return;
+            }
+        }
+
+        const projectOpt = e.target.closest('.select-option[data-project-id]');
+        if (projectOpt) {
+            window.switchProject(projectOpt.dataset.projectId);
+            return;
+        }
+
+        const navEl = e.target.closest('[data-nav]');
+        if (navEl) {
+            window.navigate(navEl.dataset.nav);
+        }
+    });
+
+    const overlay = document.getElementById('modal-overlay');
+    if (overlay) {
+        overlay.addEventListener('click', (e) => {
+            if (e.target === overlay) window.closeModal();
+        });
+    }
+
+    const savedViewsList = document.getElementById('sidebar-saved-views-list');
+    if (savedViewsList) {
+        savedViewsList.addEventListener('click', (e) => {
+            const del = e.target.closest('[data-delete-view-id]');
+            if (del) {
+                window.deleteSavedView(e, del.dataset.deleteViewId);
+                return;
+            }
+            const load = e.target.closest('[data-load-view-id]');
+            if (load) {
+                window.loadSavedView(load.dataset.loadViewId);
+            }
+        });
+    }
+}
+
+setupGlobalListeners();
+
 window.addEventListener('navigate', (e) => {
-    const { path, issueId, projectId } = e.detail;
+    const { path, issueId, projectId, fromHistory, replace } = e.detail;
     store.currentPath = path;
-    if (issueId) store.currentIssueId = issueId;
-    store.currentIssueProjectId = projectId || null;
+    if (issueId) {
+        store.currentIssueId = issueId;
+        const issue = (store.stats.issues || []).find(i => i.id === issueId);
+        store.currentIssueProjectId = projectId || issue?.project_id || null;
+    } else {
+        store.currentIssueProjectId = projectId || null;
+    }
 
     // Clear active saved view highlight if manual navigation changed route path
     if (window.activeSavedViewId) {
@@ -27,12 +225,14 @@ window.addEventListener('navigate', (e) => {
         }
     }
 
+    if (!fromHistory) syncUrl(replace ? 'replace' : 'push');
     render();
     renderSavedViews();
 });
 
 window.addEventListener('switch-project', async (e) => {
     store.currentProjectId = e.detail;
+    syncUrl();
     renderProjectDropdown();
     await refreshData();
 });
@@ -54,8 +254,8 @@ function renderProjectDropdown() {
     allOptions.push(...store.projects);
 
     options.innerHTML = allOptions.map(p => `
-        <div class="select-option ${p.id === store.currentProjectId ? 'active' : ''}" onclick="switchProject('${p.id}')">
-            ${p.name}
+        <div class="select-option ${p.id === store.currentProjectId ? 'active' : ''}" data-project-id="${escapeAttr(p.id)}">
+            ${escapeHtml(p.name)}
         </div>
     `).join('');
 
@@ -81,8 +281,8 @@ window.addEventListener('open-modal', (e) => {
 
     content.innerHTML = `
         <div class="modal-header">
-            <h3 style="margin: 0; font-size: 18px; font-weight: 800;">${title}</h3>
-            <button class="btn btn-sm" onclick="closeModal()" style="border: none; background: transparent; font-size: 20px; color: var(--text-secondary);">&times;</button>
+            <h3 style="margin: 0; font-size: 18px; font-weight: 800;">${escapeHtml(title)}</h3>
+            <button class="btn btn-sm" data-action="close-modal" type="button" style="border: none; background: transparent; font-size: 20px; color: var(--text-secondary);">&times;</button>
         </div>
         <div class="modal-body" style="${wide ? 'padding: 0;' : ''}">
             ${html}
@@ -172,7 +372,8 @@ window.addEventListener('close-modal', () => {
         // Determine type based on keywords
         let type = 'info';
         let icon = 'ℹ️';
-        const msgLower = message.toLowerCase();
+        const messageText = String(message ?? '');
+        const msgLower = messageText.toLowerCase();
 
         if (msgLower.includes('success') || msgLower.includes('complete') || msgLower.includes('purge') || msgLower.includes('optim') || msgLower.includes('save') || msgLower.includes('update') || msgLower.includes('activated') || msgLower.includes('registered')) {
             type = 'success';
@@ -188,7 +389,7 @@ window.addEventListener('close-modal', () => {
         toast.className = `toast ${type}`;
         toast.innerHTML = `
             <span class="toast-icon">${icon}</span>
-            <span class="toast-message">${message}</span>
+            <span class="toast-message">${escapeHtml(messageText)}</span>
         `;
 
         container.appendChild(toast);
@@ -219,7 +420,7 @@ function syncSidebars() {
         });
         // Hide primary navigation except settings & logout
         document.querySelectorAll('.nav-icon').forEach(el => {
-            if (el.id !== 'nav-settings' && !el.getAttribute('onclick').includes('logout')) {
+            if (el.id !== 'nav-settings' && el.id !== 'nav-logout') {
                 el.style.display = 'none';
             } else {
                 el.style.display = '';
@@ -296,6 +497,7 @@ async function render() {
         if (path !== 'security_profile') {
             console.warn('[Security Shield] Password change required. Redirecting to security profile.');
             store.currentPath = 'security_profile';
+            syncUrl('replace');
             render();
             return;
         }
@@ -306,6 +508,7 @@ async function render() {
     if (adminPaths.includes(path) && (!store.currentUser || !store.currentUser.is_admin)) {
         console.warn(`[Navigation Shield] Redirecting unauthorized user from ${path}`);
         store.currentPath = 'issues';
+        syncUrl('replace');
         render();
         return;
     }
@@ -373,8 +576,8 @@ async function render() {
 
         const segments = breadcrumbMap[path] || [path.charAt(0).toUpperCase() + path.slice(1)];
         const breadcrumbHtml = [
-            `<span style="color: var(--text-secondary); font-weight: 500;">${projectName}</span>`,
-            ...segments.map(seg => `<span style="font-weight: 800; color: var(--text-primary);">${seg}</span>`)
+            `<span style="color: var(--text-secondary); font-weight: 500;">${escapeHtml(projectName)}</span>`,
+            ...segments.map(seg => `<span style="font-weight: 800; color: var(--text-primary);">${escapeHtml(seg)}</span>`)
         ].join(' <span style="color: var(--text-secondary); margin: 0 8px; font-weight: 300; font-size: 11px;">»</span> ');
 
         breadcrumb.innerHTML = breadcrumbHtml;
@@ -457,11 +660,11 @@ async function render() {
                 await renderApiKeysView(container);
                 break;
             }
-            default: container.innerHTML = `<div style="padding: 40px;"><h1>${path.toUpperCase()}</h1><p>View not found.</p></div>`;
+            default: container.innerHTML = `<div style="padding: 40px;"><h1>${escapeHtml(path.toUpperCase())}</h1><p>View not found.</p></div>`;
         }
     } catch (err) {
         console.error('[Render Error]', err);
-        container.innerHTML = `<div style="padding: 40px; color: var(--error);"><h1>RENDER_FAILED</h1><p>${err.message}</p></div>`;
+        container.innerHTML = `<div style="padding: 40px; color: var(--error);"><h1>RENDER_FAILED</h1><p>${escapeHtml(err.message)}</p></div>`;
     }
 }
 
@@ -566,7 +769,7 @@ function renderLogin() {
                     </div>
                     <div id="login-error" style="color: #ff4757; font-size: 13px; font-weight: 600; text-align: center; display: none; padding: 10px; background: rgba(255, 71, 87, 0.1); border-radius: 8px; border: 1px solid rgba(255, 71, 87, 0.2);">Invalid credentials</div>
                 </div>
-                <div style="margin-top: 40px; font-size: 11px; font-weight: 600; color: rgba(255,255,255,0.3); letter-spacing: 0.5px;">ENTERPRISE TELEMETRY INFRASTRUCTURE &bull; v0.1.0</div>
+                <div style="margin-top: 40px; font-size: 11px; font-weight: 600; color: rgba(255,255,255,0.3); letter-spacing: 0.5px;">ENTERPRISE TELEMETRY INFRASTRUCTURE &bull; v0.2.0</div>
             </div>
         </div>
     `;
@@ -646,6 +849,8 @@ async function init() {
     console.log('[FortenLog] Initializing UI...');
 
     try {
+        restoreRouteFromLocation();
+
         if (!auth.isAuthenticated()) {
             console.log('[FortenLog] User not authenticated, rendering login...');
             renderLogin();
@@ -653,6 +858,7 @@ async function init() {
             // Initial data fetch (refreshData dispatches 'store-updated' which calls render())
             await refreshData();
             renderProjectDropdown();
+            syncUrl('replace');
             // Setup global Saved Views bookmarking system
             setupSavedViews();
 
@@ -736,10 +942,10 @@ function setupSavedViews() {
                         </p>
                         <div>
                             <label class="input-label" style="margin-bottom: 8px;">BOOKMARK NAME</label>
-                            <input type="text" id="m-save-view-name" class="search-input" value="${suggestedName}" style="width: 100%;" placeholder="e.g. Production Errors">
+                            <input type="text" id="m-save-view-name" class="search-input" value="${escapeAttr(suggestedName)}" style="width: 100%;" placeholder="e.g. Production Errors">
                         </div>
                         <div style="display: flex; justify-content: flex-end; gap: 12px; margin-top: 10px; padding-top: 15px; border-top: 1px solid var(--border);">
-                            <button class="btn" onclick="closeModal()">Cancel</button>
+                            <button class="btn" data-action="close-modal" type="button">Cancel</button>
                             <button class="btn btn-primary" id="btn-confirm-save-view" style="padding: 0 24px;">Save View Shortcut</button>
                         </div>
                     </div>
@@ -809,18 +1015,19 @@ function renderSavedViews() {
 
     section.style.display = 'block';
     list.innerHTML = saved.map(v => `
-        <div class="sub-nav-item" style="display: flex; justify-content: space-between; align-items: center; padding-right: 8px;" id="subnav-saved-${v.id}">
-            <span onclick="loadSavedView('${v.id}')" style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; cursor: pointer;" title="${v.name}">
-                📌 ${v.name}
+        <div class="sub-nav-item" data-view-id="${escapeAttr(v.id)}" style="display: flex; justify-content: space-between; align-items: center; padding-right: 8px;">
+            <span data-load-view-id="${escapeAttr(v.id)}" style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; cursor: pointer;" title="${escapeAttr(v.name)}">
+                📌 ${escapeHtml(v.name)}
             </span>
-            <span onclick="deleteSavedView(event, '${v.id}')" style="color: var(--text-secondary); opacity: 0.4; cursor: pointer; font-size: 14px; font-weight: 800; padding: 2px 6px;" title="Delete Bookmark">&times;</span>
+            <span data-delete-view-id="${escapeAttr(v.id)}" style="color: var(--text-secondary); opacity: 0.4; cursor: pointer; font-size: 14px; font-weight: 800; padding: 2px 6px;" title="Delete Bookmark">&times;</span>
         </div>
     `).join('');
 
     // Highlight current active saved view if applicable
     if (window.activeSavedViewId) {
-        const activeItem = document.getElementById(`subnav-saved-${window.activeSavedViewId}`);
-        if (activeItem) activeItem.classList.add('active');
+        list.querySelectorAll('.sub-nav-item[data-view-id]').forEach(item => {
+            if (item.dataset.viewId === window.activeSavedViewId) item.classList.add('active');
+        });
     }
 }
 
@@ -889,17 +1096,19 @@ setTimeout(revealUI, 2000);
 window.switchProject = (id) => window.dispatchEvent(new CustomEvent('switch-project', { detail: id }));
 window.refreshData = refreshData;
 window.closeModal = () => window.dispatchEvent(new CustomEvent('close-modal'));
-window.navigate = navigate;
 window.exportData = () => {
     const projectId = store.currentProjectId || 'all';
-    window.location.href = `/api/system/export/csv?project_id=${projectId}`;
+    window.location.href = `/api/system/export/csv?project_id=${encodeURIComponent(projectId)}`;
 };
 
 window.copyIssueToClipboard = async () => {
-    const content = document.getElementById('event-detail-content').innerText;
+    const contentEl = document.getElementById('event-detail-content');
+    if (!contentEl) return;
+    const content = contentEl.innerText;
     try {
         await navigator.clipboard.writeText(content);
-        const btn = document.querySelector('button[onclick="copyIssueToClipboard()"]');
+        const btn = document.querySelector('[data-action="copy-issue"]');
+        if (!btn) return;
         const oldText = btn.innerText;
         btn.innerText = 'Copied!';
         btn.style.background = '#2ecc71';
@@ -918,7 +1127,7 @@ window.resolveIssue = async (id) => {
     if (confirm('Mark this issue as resolved?')) {
         const issue = (store.stats.issues || []).find(i => i.id === id);
         const projectId = issue ? issue.project_id : (store.currentProjectId || 'all');
-        await api(`/api/projects/${projectId}/issues/${encodeURIComponent(encodeURIComponent(id))}/resolve`, { method: 'POST' });
+        await api(`/api/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(id)}/resolve`, { method: 'POST' });
         await refreshData();
         window.navigate('issues');
     }
@@ -927,8 +1136,13 @@ window.resolveIssue = async (id) => {
 window.showAffectedUsers = async (id) => {
     const issue = (store.stats.issues || []).find(i => i.id === id);
     const projectId = issue ? issue.project_id : (store.currentProjectId || 'all');
-    const { data: users } = await api(`/api/projects/${projectId}/issues/${encodeURIComponent(encodeURIComponent(id))}/users`);
+    const { data: users } = await api(`/api/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(id)}/users`);
     if (!users) return alert('Failed to load affected users.');
+
+    const formatDateTime = (value) => {
+        const d = new Date(value);
+        return isNaN(d.getTime()) ? 'Unknown' : d.toLocaleString();
+    };
 
     window.dispatchEvent(new CustomEvent('open-modal', {
         detail: {
@@ -936,7 +1150,7 @@ window.showAffectedUsers = async (id) => {
             wide: true,
             html: `
                 <div style="padding: 20px; background: var(--bg-sub); font-size: 11px; font-weight: 800; color: var(--text-secondary); border-bottom: 1px solid var(--border);">
-                    ANALYTICS // UNIQUE FINGERPRINTS FOR ISSUE <span style="color: var(--accent);">${id}</span>
+                    ANALYTICS // UNIQUE FINGERPRINTS FOR ISSUE <span style="color: var(--accent);">${escapeHtml(id)}</span>
                 </div>
                 <div style="max-height: 60vh; overflow-y: auto;">
                     <table class="issue-table" style="width: 100%; border-collapse: separate; border-spacing: 0;">
@@ -955,30 +1169,30 @@ window.showAffectedUsers = async (id) => {
                             ${users.map(u => `
                                 <tr>
                                     <td style="padding: 16px 24px;">
-                                        <div style="font-family: 'Roboto Mono', monospace; font-size: 13px; color: var(--accent); font-weight: 800;">${u.ip || '0.0.0.0'}</div>
-                                        <div style="font-size: 10px; color: var(--text-secondary); opacity: 0.7;">FP: ${u.fingerprint?.substring(0, 8) || 'ANON'}...</div>
+                                        <div style="font-family: 'Roboto Mono', monospace; font-size: 13px; color: var(--accent); font-weight: 800;">${escapeHtml(u.ip || '0.0.0.0')}</div>
+                                        <div style="font-size: 10px; color: var(--text-secondary); opacity: 0.7;">FP: ${escapeHtml((u.fingerprint || '').substring(0, 8) || 'ANON')}...</div>
                                     </td>
                                     <td>
                                         <div style="display: flex; align-items: center; gap: 8px;">
                                             <span style="font-size: 16px;">${u.region === 'RU' ? '🇷🇺' : '🌐'}</span>
-                                            <span style="font-weight: 700;">${u.region || 'Global'}</span>
+                                            <span style="font-weight: 700;">${escapeHtml(u.region || 'Global')}</span>
                                         </div>
                                     </td>
                                     <td>
                                         <div style="font-weight: 800; font-size: 13px; color: var(--text-primary); margin-bottom: 2px;">
-                                            ${u.os || 'Generic System'}
+                                            ${escapeHtml(u.os || 'Generic System')}
                                         </div>
                                         <div style="font-size: 10px; color: var(--text-secondary); font-weight: 700; opacity: 0.75; text-transform: uppercase;">
-                                            ${u.environment || 'production'}${u.cpu ? ` // ${u.cpu}` : ''}
+                                            ${escapeHtml(u.environment || 'production')}${u.cpu ? ` // ${escapeHtml(u.cpu)}` : ''}
                                         </div>
                                     </td>
-                                    <td style="font-weight: 600; font-size: 12px; color: var(--text-secondary);">${u.browser || 'Unknown'}</td>
+                                    <td style="font-weight: 600; font-size: 12px; color: var(--text-secondary);">${escapeHtml(u.browser || 'Unknown')}</td>
                                     <td style="font-size: 13px; font-weight: 800; color: var(--accent);">
-                                        ${u.event_count || 1} <span style="font-size: 10px; color: var(--text-secondary); font-weight: 600;">(${u.percentage || 0}%)</span>
+                                        ${escapeHtml(u.event_count || 1)} <span style="font-size: 10px; color: var(--text-secondary); font-weight: 600;">(${escapeHtml(u.percentage || 0)}%)</span>
                                     </td>
-                                    <td style="font-size: 12px; font-weight: 600;">${new Date(u.last_seen).toLocaleString()}</td>
+                                    <td style="font-size: 12px; font-weight: 600;">${escapeHtml(formatDateTime(u.last_seen))}</td>
                                     <td style="text-align: right; padding-right: 24px;">
-                                        <button class="btn btn-sm btn-primary" data-issue-id="${escapeHtml(id)}" data-project-id="${escapeHtml(projectId)}" onclick="closeModal(); navigate('issue_detail', { issueId: this.getAttribute('data-issue-id'), projectId: this.getAttribute('data-project-id') })">Drill Down</button>
+                                        <button class="btn btn-sm btn-primary" type="button" data-action="drill-down" data-issue-id="${escapeAttr(id)}" data-project-id="${escapeAttr(projectId)}">Drill Down</button>
                                     </td>
                                 </tr>
                             `).join('')}
@@ -986,8 +1200,8 @@ window.showAffectedUsers = async (id) => {
                     </table>
                 </div>
                 <div style="padding: 16px 24px; border-top: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; background: var(--bg-sub);">
-                    <div style="font-size: 11px; color: var(--text-secondary); font-weight: 700;">TOTAL SESSIONS: ${users.length}</div>
-                    <button class="btn btn-sm" onclick="closeModal()">Close Monitor</button>
+                    <div style="font-size: 11px; color: var(--text-secondary); font-weight: 700;">TOTAL SESSIONS: ${escapeHtml(users.length)}</div>
+                    <button class="btn btn-sm" type="button" data-action="close-modal">Close Monitor</button>
                 </div>
             `
         }

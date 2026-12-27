@@ -1,5 +1,6 @@
 import { api, refreshData } from '../api.js';
 import { store } from '../store.js';
+import { escapeHtml, escapeAttr } from '../utils.js';
 
 export async function renderStorage(container) {
     const [{ data: storage }, { data: backups }] = await Promise.all([
@@ -44,7 +45,7 @@ export async function renderStorage(container) {
                 </div>
                 <div class="stat-card" style="grid-column: span 3;">
                     <div class="label">Last Optimization</div>
-                    <div class="value" style="font-size: 16px; margin-top: 10px; font-weight: 800; color: var(--accent);">${storage.last_vacuum}</div>
+                    <div class="value" style="font-size: 16px; margin-top: 10px; font-weight: 800; color: var(--accent);">${escapeHtml(storage.last_vacuum)}</div>
                 </div>
             </div>
 
@@ -52,8 +53,8 @@ export async function renderStorage(container) {
                 <div class="card-header" style="margin-bottom: 24px;">
                     <span>Lifecycle & Retention Policies</span>
                     <div style="display: flex; gap: 8px;">
-                        <button class="btn btn-sm" onclick="seedTelemetryData()" style="background: var(--accent); color: white;">Seed Test Data</button>
-                        <button class="btn btn-sm btn-primary" onclick="runInfrastructureCompression()">Generalize Logs (Compress Now)</button>
+                        <button class="btn btn-sm" data-storage-action="seed" style="background: var(--accent); color: white;">Seed Test Data</button>
+                        <button class="btn btn-sm btn-primary" data-storage-action="compress">Generalize Logs (Compress Now)</button>
                     </div>
                 </div>
                 <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 32px;">
@@ -68,16 +69,16 @@ export async function renderStorage(container) {
                     <div>
                         <label class="text-secondary font-bold" style="font-size: 11px; display: block; margin-bottom: 8px;">MAX STORAGE FOOTPRINT (MB)</label>
                         <input type="number" id="max-storage-mb" class="search-input" style="width: 100%;" 
-                               value="${store.systemSettings?.max_storage_mb || 0}" placeholder="0 = Unlimited">
+                               value="${escapeAttr(store.systemSettings?.max_storage_mb || 0)}" placeholder="0 = Unlimited">
                     </div>
                     <div>
                         <label class="text-secondary font-bold" style="font-size: 11px; display: block; margin-bottom: 8px;">COMPRESSION AGE (DAYS) <span class="tooltip" data-tooltip="Logs older than this will be generalized (details deleted, counts kept).">?</span></label>
                         <input type="number" id="compression-age-days" class="search-input" style="width: 100%;" 
-                               value="${store.systemSettings?.compression_age_days || 30}" placeholder="30 days default">
+                               value="${escapeAttr(store.systemSettings?.compression_age_days || 30)}" placeholder="30 days default">
                     </div>
                 </div>
                 <div style="margin-top: 24px; display: flex; justify-content: flex-end;">
-                    <button class="btn btn-primary" onclick="saveStorageSettings()">Save Retention Policies</button>
+                    <button class="btn btn-primary" data-storage-action="save-settings">Save Retention Policies</button>
                 </div>
             </div>
 
@@ -87,15 +88,15 @@ export async function renderStorage(container) {
                         <svg style="width: 20px; height: 20px; color: var(--accent);"><use href="#icon-package"></use></svg>
                         <span>Project Database Registry</span>
                     </div>
-                    <button class="btn btn-sm" onclick="vacuumAll()">Optimize Infrastructure</button>
+                    <button class="btn btn-sm" data-storage-action="vacuum">Optimize Infrastructure</button>
                 </div>
                 <div class="project-db-grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px;">
                     ${storage.projects.map(p => `
                         <div class="context-card" style="padding: 16px;">
                             <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 12px;">
                                 <div>
-                                    <div class="font-bold text-accent" style="font-size: 16px;">${p.name || p.id}</div>
-                                    <div class="text-secondary" style="font-size: 11px; margin-top: 2px;">ID: <code>${p.id}</code> • Healthy</div>
+                                    <div class="font-bold text-accent" style="font-size: 16px;">${escapeHtml(p.name || p.id)}</div>
+                                    <div class="text-secondary" style="font-size: 11px; margin-top: 2px;">ID: <code>${escapeHtml(p.id)}</code> • Healthy</div>
                                 </div>
                                 <span class="tag-badge success" style="background: rgba(0, 184, 148, 0.1); color: #00b894;">ONLINE</span>
                             </div>
@@ -110,9 +111,9 @@ export async function renderStorage(container) {
                                 </div>
                             </div>
                             <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
-                                <button class="btn btn-sm" onclick="createBackup('${p.id}')">Backup</button>
-                                <button class="btn btn-sm" onclick="optimizeProject('${p.id}')">Optimize</button>
-                                <button class="btn btn-sm btn-danger" style="grid-column: span 2;" onclick="clearProjectData('${p.id}')">Purge All Data</button>
+                                <button class="btn btn-sm" data-project-action="backup" data-id="${escapeAttr(p.id)}">Backup</button>
+                                <button class="btn btn-sm" data-project-action="optimize" data-id="${escapeAttr(p.id)}">Optimize</button>
+                                <button class="btn btn-sm btn-danger" style="grid-column: span 2;" data-project-action="clear" data-id="${escapeAttr(p.id)}">Purge All Data</button>
                             </div>
                         </div>
                     `).join('')}
@@ -127,7 +128,7 @@ export async function renderStorage(container) {
                         <span style="font-size: 20px;">🛡️</span>
                         <span>Backup Snapshot Manager</span>
                     </div>
-                    <button class="btn btn-sm btn-primary" onclick="createFullSystemBackup()">Create Full System Backup</button>
+                    <button class="btn btn-sm btn-primary" data-storage-action="create-full-backup">Create Full System Backup</button>
                 </div>
                 
                 <div class="table-container" style="border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--bg-sub);">
@@ -147,25 +148,25 @@ export async function renderStorage(container) {
                                 <tr style="border-bottom: 1px solid var(--border);">
                                     <td style="padding: 12px 16px; vertical-align: middle;">
                                         <span class="tag-badge" style="padding: 2px 8px; border-radius: 4px; font-size: 10px; font-weight: 800; background: ${b.type === 'system' ? 'rgba(110, 99, 243, 0.15)' : 'rgba(0, 206, 201, 0.15)'}; color: ${b.type === 'system' ? 'var(--accent)' : '#00cec9'};">
-                                            ${b.type.toUpperCase()}
+                                            ${escapeHtml(String(b.type || '').toUpperCase())}
                                         </span>
                                     </td>
                                     <td style="padding: 12px 16px; vertical-align: middle; font-weight: 800;">
-                                        ${b.id}
+                                        ${escapeHtml(b.id)}
                                     </td>
                                     <td style="padding: 12px 16px; vertical-align: middle; font-family: monospace; color: var(--text-secondary);">
-                                        ${b.filename}
+                                        ${escapeHtml(b.filename)}
                                     </td>
                                     <td style="padding: 12px 16px; vertical-align: middle;">
                                         ${formatSize(b.size_bytes)}
                                     </td>
                                     <td style="padding: 12px 16px; vertical-align: middle; color: var(--text-secondary);">
-                                        ${b.created_at}
+                                        ${escapeHtml(b.created_at)}
                                     </td>
                                     <td style="padding: 12px 16px; vertical-align: middle; text-align: right;">
                                         <div style="display: flex; gap: 8px; justify-content: flex-end;">
-                                            <button class="btn btn-sm" onclick="restoreBackupSnapshot('${b.filename}')" style="background: rgba(46, 204, 113, 0.15); color: #2ecc71; border: 1px solid rgba(46, 204, 113, 0.3); font-weight: 700; height: 28px; line-height: 26px; padding: 0 10px;">Restore</button>
-                                            <button class="btn btn-sm btn-danger" onclick="deleteBackupSnapshot('${b.filename}')" style="height: 28px; line-height: 26px; padding: 0 10px;">Delete</button>
+                                            <button class="btn btn-sm" data-backup-action="restore" data-filename="${escapeAttr(b.filename)}" style="background: rgba(46, 204, 113, 0.15); color: #2ecc71; border: 1px solid rgba(46, 204, 113, 0.3); font-weight: 700; height: 28px; line-height: 26px; padding: 0 10px;">Restore</button>
+                                            <button class="btn btn-sm btn-danger" data-backup-action="delete" data-filename="${escapeAttr(b.filename)}" style="height: 28px; line-height: 26px; padding: 0 10px;">Delete</button>
                                         </div>
                                     </td>
                                 </tr>
@@ -212,14 +213,45 @@ export async function renderStorage(container) {
                     <div>
                         <label class="text-secondary font-bold" style="font-size: 11px; display: block; margin-bottom: 8px;">SNAPSHOT RETENTION LIMIT <span class="tooltip" data-tooltip="The maximum number of recent backups to keep for the system and each project database (default is 2).">?</span></label>
                         <input type="number" id="backup-retention-limit" class="search-input" style="width: 100%; height: 38px;" 
-                               value="${store.systemSettings?.backup_retention_limit || 2}" min="1" placeholder="2">
+                               value="${escapeAttr(store.systemSettings?.backup_retention_limit || 2)}" min="1" placeholder="2">
                     </div>
                 </div>
                 <div style="margin-top: 24px; display: flex; justify-content: flex-end;">
-                    <button class="btn btn-primary" onclick="saveAutoBackupSettings()">Save Backup Configuration</button>
+                    <button class="btn btn-primary" data-storage-action="save-backup">Save Backup Configuration</button>
                 </div>
             </div>
         </div>`;
+
+    container.querySelectorAll('[data-storage-action]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const action = btn.getAttribute('data-storage-action');
+            if (action === 'seed') window.seedTelemetryData();
+            else if (action === 'compress') window.runInfrastructureCompression();
+            else if (action === 'save-settings') window.saveStorageSettings();
+            else if (action === 'vacuum') window.vacuumAll();
+            else if (action === 'save-backup') window.saveAutoBackupSettings();
+            else if (action === 'create-full-backup') window.createFullSystemBackup();
+        });
+    });
+
+    container.querySelectorAll('[data-project-action]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const action = btn.getAttribute('data-project-action');
+            const id = btn.getAttribute('data-id') || '';
+            if (action === 'backup') window.createBackup(id);
+            else if (action === 'optimize') window.optimizeProject(id);
+            else if (action === 'clear') window.clearProjectData(id);
+        });
+    });
+
+    container.querySelectorAll('[data-backup-action]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const action = btn.getAttribute('data-backup-action');
+            const filename = btn.getAttribute('data-filename') || '';
+            if (action === 'restore') window.restoreBackupSnapshot(filename);
+            else if (action === 'delete') window.deleteBackupSnapshot(filename);
+        });
+    });
 }
 
 window.saveStorageSettings = async () => {
@@ -268,14 +300,14 @@ window.vacuumAll = async () => {
 };
 
 window.optimizeProject = async (id) => {
-    await api(`/api/settings/storage/${id}/vacuum`, { method: 'POST' });
+    await api(`/api/settings/storage/${encodeURIComponent(id)}/vacuum`, { method: 'POST' });
     alert(`Project ${id} optimized successfully.`);
     await refreshData();
     renderStorage(document.getElementById('view-content'));
 };
 
 window.createBackup = async (id) => {
-    await api(`/api/settings/storage/${id}/backup`, { method: 'POST' });
+    await api(`/api/settings/storage/${encodeURIComponent(id)}/backup`, { method: 'POST' });
     alert(`Encrypted hot backup snapshot for project "${id}" successfully created.`);
     await refreshData();
     renderStorage(document.getElementById('view-content'));
@@ -290,7 +322,7 @@ window.createFullSystemBackup = async () => {
 
 window.deleteBackupSnapshot = async (filename) => {
     if (confirm(`Permanently delete the backup snapshot "${filename}"? This action is irreversible.`)) {
-        const { status } = await api(`/api/system/backups/${filename}`, { method: 'DELETE' });
+        const { status } = await api(`/api/system/backups/${encodeURIComponent(filename)}`, { method: 'DELETE' });
         if (status === 200) {
             alert('Backup snapshot deleted successfully.');
             await refreshData();
@@ -303,7 +335,7 @@ window.deleteBackupSnapshot = async (filename) => {
 
 window.restoreBackupSnapshot = async (filename) => {
     if (confirm(`CRITICAL WARNING: Are you absolutely sure you want to restore the backup snapshot "${filename}"?\n\nThis will completely roll back active database files and overwrite current data. System database connection pools will be refreshed automatically.`)) {
-        const { status } = await api(`/api/system/backups/${filename}/restore`, { method: 'POST' });
+        const { status } = await api(`/api/system/backups/${encodeURIComponent(filename)}/restore`, { method: 'POST' });
         if (status === 200) {
             alert('Database successfully restored! Active connection pools reloaded.');
             await refreshData();
@@ -323,7 +355,7 @@ window.clearProjectData = (id) => {
                     <div style="display: flex; gap: 16px; margin-bottom: 20px; align-items: flex-start; background: rgba(255, 76, 76, 0.1); border: 1px solid var(--danger); padding: 16px; border-radius: 12px;">
                         <span style="font-size: 24px;">⚠️</span>
                         <div style="font-size: 13px; line-height: 1.5; color: var(--text-main);">
-                            <strong>WARNING:</strong> This action will permanently and irreversibly delete <strong>ALL</strong> event log history and telemetry metadata for project <strong>"${id}"</strong>.
+                            <strong>WARNING:</strong> This action will permanently and irreversibly delete <strong>ALL</strong> event log history and telemetry metadata for project <strong>"${escapeHtml(id)}"</strong>.
                         </div>
                     </div>
                     
@@ -334,7 +366,7 @@ window.clearProjectData = (id) => {
                     
                     <div style="display: flex; gap: 12px;">
                         <button class="btn btn-danger" id="btn-modal-confirm-purge" style="flex: 1; height: 44px; font-weight: 700;">Purge All Data</button>
-                        <button class="btn" onclick="closeModal()" style="flex: 1; height: 44px;">Cancel</button>
+                        <button class="btn" data-action="close-modal" style="flex: 1; height: 44px;">Cancel</button>
                     </div>
                 </div>
             `,
@@ -356,7 +388,7 @@ window.clearProjectData = (id) => {
                     confirmBtn.textContent = 'Purging...';
                     
                     try {
-                        const { status } = await api(`/api/issues/clear/${id}`, {
+                        const { status } = await api(`/api/issues/clear/${encodeURIComponent(id)}`, {
                             method: 'POST',
                             body: JSON.stringify({ password })
                         });

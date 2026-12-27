@@ -26,6 +26,16 @@ pub(crate) fn require_scope(claims: &ApiKeyClaims, scope: &str) -> Result<(), St
     }
 }
 
+/// Accepts either the new granular scope or a legacy scope retained for
+/// backward compatibility with already-issued read-only tokens.
+pub(crate) fn require_any_scope(claims: &ApiKeyClaims, scopes: &[&str]) -> Result<(), StatusCode> {
+    if claims.scopes.iter().any(|s| scopes.iter().any(|req| s == req)) {
+        Ok(())
+    } else {
+        Err(StatusCode::FORBIDDEN)
+    }
+}
+
 pub(crate) async fn check_project_access(
     db: Arc<crate::db::DbManager>,
     claims: &ApiKeyClaims,

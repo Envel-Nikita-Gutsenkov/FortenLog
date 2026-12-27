@@ -1,4 +1,5 @@
 import { api } from '../api.js';
+import { escapeHtml, escapeAttr } from '../utils.js';
 
 export async function renderDocs(container) {
     container.innerHTML = `
@@ -478,7 +479,7 @@ export async function renderDocs(container) {
                         <h3>Step 3 — Verify Events Are Arriving</h3>
                         <p>After integrating your SDK, send a test event and confirm it appears. Run this curl command with your real API key and project ID:</p>
                         <div class="code-box">
-                            <div class="code-header"><span>Terminal (cURL)</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>Terminal (cURL)</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">curl -X POST "http://localhost:3000/api/<span class="active-project">[PROJECT_ID]</span>/store/" \
   -H "Content-Type: application/json" \
   -H "X-Sentry-Auth: Sentry sentry_version=7, sentry_key=<span class="active-key">[API_KEY]</span>" \
@@ -507,7 +508,7 @@ export async function renderDocs(container) {
 
                         <h3>Step 4 — Send an Analytics Event</h3>
                         <div class="code-box">
-                            <div class="code-header"><span>Terminal (cURL)</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>Terminal (cURL)</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">curl -X POST "http://localhost:3000/capture/" \
   -H "Content-Type: application/json" \
   -d '{
@@ -548,7 +549,7 @@ export async function renderDocs(container) {
                                     <div id="docs-dsn-display" style="font-family:monospace; font-size:12px; overflow-x:auto; white-space:nowrap; flex-grow:1; min-width:0; padding-bottom:2px; color:var(--text);">
                                         http://[API_KEY]@localhost:3000/[PROJECT_ID]
                                     </div>
-                                    <button class="copy-btn" onclick="copyDsnText(this)" style="flex-shrink:0;">Copy</button>
+                                    <button class="copy-btn" data-copy-dsn="true" style="flex-shrink:0;">Copy</button>
                                 </div>
                             </div>
                         </div>
@@ -616,7 +617,7 @@ export async function renderDocs(container) {
                         <h3>Test Your Connection (cURL)</h3>
                         <h4>Send a test error event:</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>Terminal (cURL)</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>Terminal (cURL)</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">curl -X POST "http://localhost:3000/api/<span class="active-project">[PROJECT_ID]</span>/store/" \
   -H "Content-Type: application/json" \
   -H "X-Sentry-Auth: Sentry sentry_version=7, sentry_key=<span class="active-key">[API_KEY]</span>" \
@@ -638,7 +639,7 @@ export async function renderDocs(container) {
 
                         <h4>Send a custom analytics event:</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>Terminal (cURL)</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>Terminal (cURL)</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">curl -X POST "http://localhost:3000/capture/" \
   -H "Content-Type: application/json" \
   -d '{
@@ -679,7 +680,7 @@ export async function renderDocs(container) {
                         </table>
 
                         <h3>2. Issues</h3>
-                        <p>Requires the <code>issues:read</code> scope.</p>
+                        <p>GET requires <code>issues:read</code>. To resolve or reopen an issue, grant <code>issues:write</code> separately and send <code>PATCH /v1/projects/:project_id/issues/:issue_id</code> with JSON <code>{"status":"resolved"}</code> or <code>{"status":"unhandled"}</code>. Success: 204 No Content.</p>
                         <table class="param-table">
                             <thead><tr><th style="width:90px">Method</th><th>Endpoint</th><th>Description</th></tr></thead>
                             <tbody>
@@ -882,7 +883,7 @@ export async function renderDocs(container) {
 
                         <h4>Browser (posthog-js)</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>JavaScript</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>JavaScript</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">import posthog from 'posthog-js';
 
 posthog.init('<span class="active-key">[API_KEY]</span>', {
@@ -910,7 +911,7 @@ posthog.identify('user_id_123', {
 
                         <h4>Server-Side (posthog-node)</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>Node.js</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>Node.js</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">const { PostHog } = require('posthog-node');
 
 const client = new PostHog('<span class="active-key">[API_KEY]</span>', {
@@ -939,7 +940,7 @@ await client.shutdown();</pre>
 
                         <h4>Raw HTTP (any platform)</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>Terminal (cURL)</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>Terminal (cURL)</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">curl -X POST "http://localhost:3000/capture/" \
   -H "Content-Type: application/json" \
   -d '{
@@ -973,7 +974,7 @@ await client.shutdown();</pre>
 
                         <h4>1. Install the Sentry Node SDK</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>Terminal</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>Terminal</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">npm install --save @sentry/node
 # For Next.js specifically:
 npm install --save @sentry/nextjs</pre>
@@ -985,7 +986,7 @@ npm install --save @sentry/nextjs</pre>
                             The Sentry SDK validates that the project ID in the DSN is numeric. Since FortenLog uses text slugs, use <code>/1</code> as a fake numeric ID in the <code>dsn</code> field, and pass the real project URL to the <code>tunnel</code> option. The SDK will route all traffic through the tunnel, bypassing DSN validation entirely.
                         </div>
                         <div class="code-box">
-                            <div class="code-header"><span>JavaScript (server entry point)</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>JavaScript (server entry point)</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">import * as Sentry from "@sentry/node";
 
 Sentry.init({
@@ -1003,7 +1004,7 @@ Sentry.init({
 
                         <h4>3. Catch and Log Exceptions</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>JavaScript</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>JavaScript</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">// Manual exception capture with context
 try {
     await db.query("SELECT * FROM users WHERE id = ?", [userId]);
@@ -1035,7 +1036,7 @@ Sentry.addBreadcrumb({
 
                         <h4>4. Express Error Handler Middleware</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>Express.js</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>Express.js</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">import express from "express";
 import * as Sentry from "@sentry/node";
 
@@ -1065,7 +1066,7 @@ app.listen(4000);</pre>
 
                         <h4>1. Install PostHog Node library</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>Terminal</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>Terminal</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">npm install --save posthog-node
 # For browser/React:
 npm install --save posthog-js</pre>
@@ -1073,7 +1074,7 @@ npm install --save posthog-js</pre>
 
                         <h4>2. Track Backend Events</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>Node.js</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>Node.js</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">const { PostHog } = require('posthog-node');
 
 const analytics = new PostHog('<span class="active-key">[API_KEY]</span>', {
@@ -1113,13 +1114,13 @@ await analytics.shutdown(); // flushes all pending events</pre>
 
                         <h4>1. Install the Sentry Electron SDK</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>Terminal</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>Terminal</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">npm install --save @sentry/electron</pre>
                         </div>
 
                         <h4>2. Initialize in the Main Process (main.js)</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>main.js</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>main.js</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">const { init, captureException } = require("@sentry/electron/main");
 
 init({
@@ -1143,7 +1144,7 @@ try {
 
                         <h4>3. Initialize in the Renderer Process (preload.js or renderer.js)</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>renderer.js</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>renderer.js</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">const { init } = require("@sentry/electron/renderer");
 
 init({
@@ -1165,7 +1166,7 @@ window.addEventListener('unhandledrejection', (event) => {
 
                         <h4>Track Desktop UI Events</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>renderer.js</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>renderer.js</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">const { PostHog } = require('posthog-node');
 
 const analytics = new PostHog('<span class="active-key">[API_KEY]</span>', {
@@ -1202,7 +1203,7 @@ analytics.capture({
 
                         <h4>1. Install sentry-sdk</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>Terminal</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>Terminal</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">pip install --upgrade sentry-sdk
 
 # With framework integrations:
@@ -1213,7 +1214,7 @@ pip install "sentry-sdk[fastapi]"</pre>
 
                         <h4>2. Initialize Sentry</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>Python</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>Python</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">import sentry_sdk
 from sentry_sdk.integrations.django import DjangoIntegration  # or FlaskIntegration, etc.
 
@@ -1232,7 +1233,7 @@ sentry_sdk.init(
 
                         <h4>3. Capture Exceptions with Context</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>Python</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>Python</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">import sentry_sdk
 
 try:
@@ -1261,13 +1262,13 @@ sentry_sdk.capture_message("Scheduled job skipped due to lock timeout", level="w
 
                         <h4>1. Install PostHog Python library</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>Terminal</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>Terminal</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">pip install posthog</pre>
                         </div>
 
                         <h4>2. Track Events</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>Python</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>Python</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">from posthog import Posthog
 
 posthog = Posthog(
@@ -1327,7 +1328,7 @@ urllib.request.urlopen(
 
                         <h4>1. Maven — Add Dependency</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>pom.xml</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>pom.xml</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">&lt;dependency&gt;
     &lt;groupId&gt;io.sentry&lt;/groupId&gt;
     &lt;artifactId&gt;sentry-spring-boot-starter-jakarta&lt;/artifactId&gt;
@@ -1344,7 +1345,7 @@ urllib.request.urlopen(
 
                         <h4>2. Initialize Sentry</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>Java</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>Java</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">import io.sentry.Sentry;
 import io.sentry.SentryOptions;
 
@@ -1368,7 +1369,7 @@ public class Application {
 
                         <h4>3. Capture Exceptions</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>Java</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>Java</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">import io.sentry.Sentry;
 
 try {
@@ -1393,7 +1394,7 @@ try {
 
                         <h4>Analytics Client</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>Java (HTTP Client)</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>Java (HTTP Client)</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -1438,7 +1439,7 @@ FortenAnalytics.capture("user_992", "feature_used",
 
                         <h4>1. Install via NuGet</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>Terminal / Package Manager Console</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>Terminal / Package Manager Console</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre"># .NET CLI:
 dotnet add package Sentry
 
@@ -1451,7 +1452,7 @@ dotnet add package Sentry.AspNetCore
 
                         <h4>2. Initialize in .NET / ASP.NET Core</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>Program.cs</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>Program.cs</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">using Sentry;
 
 // Console / Worker Service:
@@ -1477,7 +1478,7 @@ builder.WebHost.UseSentry(o =>
 
                         <h4>3. Capture Exceptions</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>C#</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>C#</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">using Sentry;
 
 try
@@ -1502,7 +1503,7 @@ SentrySdk.CaptureMessage("Memory usage exceeded 80% threshold", SentryLevel.Warn
 
                         <h4>4. Unity — Initialize in a MonoBehaviour</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>SentryInit.cs (Unity)</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>SentryInit.cs (Unity)</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">// Sentry Unity SDK uses SentryUnityOptions via the SDK wizard.
 // In Assets > Sentry > Config, set:
 //   DSN: http://<span class="active-key">[API_KEY]</span>@localhost:3000/1
@@ -1539,7 +1540,7 @@ public class GameManager : MonoBehaviour
                         </div>
 
                         <div class="code-box">
-                            <div class="code-header"><span>C# (HttpClient)</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>C# (HttpClient)</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">using System.Net.Http;
 using System.Text;
 using System.Text.Json;
@@ -1594,13 +1595,13 @@ await Analytics.CaptureAsync("user_abc", "settings_saved", new {
 
                         <h4>1. Install Sentry Go SDK</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>Terminal</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>Terminal</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">go get github.com/getsentry/sentry-go</pre>
                         </div>
 
                         <h4>2. Initialize and Capture Errors</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>main.go</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>main.go</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">package main
 
 import (
@@ -1660,7 +1661,7 @@ func runApp() {
                         </div>
 
                         <div class="code-box">
-                            <div class="code-header"><span>Go</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>Go</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">package analytics
 
 import (
@@ -1725,7 +1726,7 @@ func Capture(distinctID, eventName string, props map[string]any) error {
 
                         <h4>1. Add to Cargo.toml</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>Cargo.toml</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>Cargo.toml</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">[dependencies]
 sentry = { version = "0.34", features = ["reqwest", "rustls", "backtrace", "anyhow"] }
 
@@ -1735,7 +1736,7 @@ sentry-tokio = "0.34"</pre>
 
                         <h4>2. Initialize the Sentry Guard</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>main.rs</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>main.rs</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">use std::sync::Arc;
 
 fn main() {
@@ -1775,7 +1776,7 @@ fn run_application() {
 
                         <h4>3. Manual Capture with Scope</h4>
                         <div class="code-box">
-                            <div class="code-header"><span>Rust</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>Rust</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">use sentry::{configure_scope, capture_message, Level};
 
 // Add context to a scope before capturing
@@ -1808,14 +1809,14 @@ sentry::capture_error(err.as_ref());</pre>
                         </div>
 
                         <div class="code-box">
-                            <div class="code-header"><span>Rust (reqwest + tokio)</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>Rust (reqwest + tokio)</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">[dependencies]
 reqwest = { version = "0.12", features = ["json"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }</pre>
                         </div>
                         <div class="code-box">
-                            <div class="code-header"><span>analytics.rs</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>analytics.rs</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">use serde_json::{json, Value};
 
 const API_KEY: &amp;str = "<span class="active-key">[API_KEY]</span>";
@@ -1959,7 +1960,7 @@ pub async fn capture(
 
                         <h3>Disk Layout</h3>
                         <div class="code-box">
-                            <div class="code-header"><span>Server Filesystem</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>Server Filesystem</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">data/
 ├── system.db              # Admin credentials, projects registry, audit log
 ├── projects/
@@ -2001,7 +2002,7 @@ pub async fn capture(
                         <h3>Webhook Payload Format</h3>
                         <p>When a monitor changes state (UP → DOWN or DOWN → UP), FortenLog sends a POST request to your configured Slack or Discord webhook URL:</p>
                         <div class="code-box">
-                            <div class="code-header"><span>Webhook JSON Payload</span><button class="copy-btn" onclick="copyDocsText(this)">Copy</button></div>
+                            <div class="code-header"><span>Webhook JSON Payload</span><button class="copy-btn" data-copy-docs="true">Copy</button></div>
                             <pre class="code-content-pre">{
     "text": "🔴 ALERT: Monitor 'API Health' is DOWN",
     "attachments": [{
@@ -2034,6 +2035,14 @@ pub async fn capture(
     container.innerHTML = container.innerHTML
         .replace(/http:\/\/localhost:3000/g, window.location.origin)
         .replace(/localhost:3000/g, window.location.host);
+
+    // Copy buttons use delegated listeners (no inline event attributes)
+    container.querySelectorAll('[data-copy-docs]').forEach(btn => {
+        btn.addEventListener('click', () => window.copyDocsText(btn));
+    });
+    container.querySelectorAll('[data-copy-dsn]').forEach(btn => {
+        btn.addEventListener('click', () => window.copyDsnText(btn));
+    });
 
     // Tab switching
     const tabs = container.querySelectorAll('.docs-nav-btn');
@@ -2073,7 +2082,7 @@ pub async fn capture(
         const { data: projects } = await api('/api/settings/projects');
         if (projects && projects.length > 0) {
             selector.innerHTML = projects
-                .map(p => `<option value="${p.id}" data-key="${p.api_key}">${p.name} (${p.id})</option>`)
+                .map(p => `<option value="${escapeAttr(p.id)}" data-key="${escapeAttr(p.api_key)}">${escapeHtml(p.name)} (${escapeHtml(p.id)})</option>`)
                 .join('');
             selector.onchange = () => {
                 const opt = selector.options[selector.selectedIndex];

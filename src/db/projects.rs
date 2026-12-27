@@ -4,14 +4,27 @@ use r2d2_sqlite::SqliteConnectionManager;
 
 impl DbManager {
     pub fn get_project_pool(&self, project_id: &str) -> anyhow::Result<Pool<SqliteConnectionManager>> {
+        if !super::is_valid_project_id(project_id) {
+            anyhow::bail!("Invalid project identifier");
+        }
         if let Some(pool) = self.project_pools.get(project_id) {
             return Ok(pool.clone());
         }
 
-        let db_path = self.base_path.join("projects").join(format!("{}.db", project_id));
-        let manager = SqliteConnectionManager::file(db_path);
+        let projects_dir = self.base_path.join("projects");
+        let db_path = projects_dir.join(format!("{}.db", project_id));
+        let canonical_dir = std::fs::canonicalize(&projects_dir)
+            .unwrap_or_else(|_| projects_dir.clone());
+        let canonical_parent = std::fs::canonicalize(db_path.parent().unwrap_or(&projects_dir))
+            .unwrap_or_else(|_| projects_dir.clone());
+        if canonical_parent != canonical_dir
+            || db_path.file_name().and_then(|n| n.to_str()) != Some(&format!("{}.db", project_id))
+        {
+            anyhow::bail!("Project path escapes data directory");
+        }
+        let manager = SqliteConnectionManager::file(&db_path);
         let pool = Pool::new(manager)?;
-        
+
         // Initialize project-specific tables with all performance optimizations
         let conn = pool.get()?;
         // WAL mode: allows concurrent reads during writes — critical for telemetry under load
@@ -34,6 +47,15 @@ impl DbManager {
         // Wait up to 5 seconds if another writer holds the lock (avoids SQLITE_BUSY errors)
         conn.execute_batch("PRAGMA busy_timeout=5000;")?;
         conn.execute_batch(include_str!("sqlite_project.sql"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = std::fs::metadata(&db_path) {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o600);
+                let _ = std::fs::set_permissions(&db_path, perms);
+            }
+        }
 
         // Migrations: dynamically add newer columns to older databases before creating indexes
         let _ = conn.execute("ALTER TABLE events ADD COLUMN hwid TEXT", []);
@@ -95,6 +117,9 @@ impl DbManager {
     }
 
     pub fn remove_project_resources(&self, project_id: &str) {
+        if !super::is_valid_project_id(project_id) {
+            return;
+        }
         self.project_pools.remove(project_id);
         self.project_caches.remove(project_id);
     }

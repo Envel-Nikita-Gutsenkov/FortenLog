@@ -22,6 +22,7 @@ use crate::handlers::ingest::AppState;
 pub struct ClientContext {
     pub ip: String,
     pub user_agent: String,
+    pub is_https: bool,
 }
 
 #[async_trait]
@@ -32,11 +33,13 @@ where
     type Rejection = StatusCode;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        let addr = parts
+        let socket_ip = parts
             .extensions
             .get::<ConnectInfo<SocketAddr>>()
-            .map(|ConnectInfo(addr)| addr.ip().to_string())
-            .unwrap_or_else(|| "0.0.0.0".to_string());
+            .map(|ConnectInfo(addr)| addr.ip());
+        let resolved = crate::middleware::client_ip::client_ip_from_parts(&parts.headers, socket_ip);
+        let ip = resolved.to_string();
+        let is_https = crate::middleware::client_ip::request_is_https(&parts.headers, socket_ip);
 
         let user_agent = parts
             .headers
@@ -46,8 +49,9 @@ where
             .to_string();
 
         Ok(ClientContext {
-            ip: addr,
+            ip,
             user_agent,
+            is_https,
         })
     }
 }
@@ -63,11 +67,11 @@ pub async fn check_project_access(
     if project_id == "all" {
         return false;
     }
-    
+
     let db = Arc::clone(&state.db_manager);
     let username = claims.sub.clone();
     let pid = project_id.to_string();
-    
+
     tokio::task::spawn_blocking(move || {
         if let Ok(conn) = db.get_system_conn() {
             let allowed_projects: Option<String> = conn.query_row(
@@ -75,7 +79,7 @@ pub async fn check_project_access(
                 [&username],
                 |row| row.get::<_, Option<String>>(0)
             ).unwrap_or(None);
-            
+
             if let Some(allowed) = allowed_projects {
                 let allowed_str = allowed.clone();
                 allowed_str.split(',')
