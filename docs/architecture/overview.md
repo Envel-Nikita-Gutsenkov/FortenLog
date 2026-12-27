@@ -1,145 +1,59 @@
-# FortenLog System Architecture: A Deep Dive
+# FortenLog Architecture Overview
 
-This document is the definitive guide to the internal architecture, engineering approaches, and structural paradigms of FortenLog. It explains the "why" and "how" behind our technological choices, aimed at software engineers, devops professionals, and system architects.
+FortenLog is a self-hosted telemetry platform for error tracking (Sentry-compatible envelope ingestion) and product analytics (PostHog-compatible capture ingestion). It runs as a single Rust binary (Axum/Tokio) with embedded static UI assets and SQLite storage. It is designed for small-to-medium self-hosted deployments where operational simplicity matters more than horizontal scale.
 
----
+## Components
 
-## 1. Architectural Philosophy
+- **HTTP server**: Axum router with public ingestion endpoints, session-authenticated admin/UI APIs, and a personal-access-token REST API under `/v1`.
+- **Embedded UI**: vanilla HTML/CSS/JS assets embedded into the binary (`rust-embed`), served without external CDNs or build tooling.
+- **Ingestion pipeline**: incoming events are parsed in request handlers, stripped of PII, assigned to projects, and pushed into a bounded in-process Tokio channel. A background worker drains the channel in batches and writes them to per-project SQLite databases.
+- **Storage**: `system.db` for users/projects/settings/audit/uptime/AI metadata and one SQLite database per project under `projects/<id>.db`.
+- **Background workers**: ingestion flush worker, session/uptime-related tasks, retention/compression maintenance, and scheduled backups.
+- **AI assistant**: optional; proxies chat requests to a configured OpenAI- or Anthropic-compatible provider using project tools (issues, metrics, dashboards, GitHub read-only tools) with per-chat history, compaction, budgets, and proposal-based dashboard edits.
 
-The modern observability landscape is dominated by complex distributed systems (e.g., Kafka -> Logstash -> Elasticsearch). While these architectures scale infinitely, they introduce catastrophic overhead: JVM garbage collection pauses, network boundary serialization latency, and staggering RAM requirements.
+## Ingestion
 
-FortenLog was built on a radically different philosophy: **Monolithic Efficiency via Vertical Scaling.**
-By eliminating network boundaries between the API, the queue, and the storage engine, FortenLog achieves throughput matching multi-server clusters on a single standard VPS. It is fundamentally engineered to be **up to 100x more performant and economical** than operating standard Sentry or PostHog microservice architectures, while seamlessly accepting data from their native SDKs.
+Public endpoints:
 
-### Technology Stack
-- **Backend Core**: Asynchronous Rust (`tokio`, `axum`). Chosen for memory safety without garbage collection, ensuring perfectly predictable P99 latencies under maximum load.
-- **Storage Layer**: Embedded SQLite (`rusqlite`, `r2d2`). Used in an isolated, multi-tenant Write-Ahead Logging (WAL) configuration.
-- **In-Memory Caching**: `moka`. A highly concurrent cache inspired by Java's Caffeine, used for rate limiting and spam deduplication.
-- **Frontend**: Vanilla ECMAScript 6, HTML5, CSS3. We intentionally rejected heavyweight SPA frameworks (React/Vue) to ensure the client-side dashboard renders instantaneously and the entire application can be compiled into a single static binary via `rust_embed`.
+- `POST /api/:project_id/envelope/` — Sentry envelopes. The project is taken from the path and the key must match the project's ingestion key (sent as `sentry_key` query parameter or inside `X-Sentry-Auth`). Authentication failures return `401`. Body limit is 512 KB. Individual envelope lines are parsed independently; lines over 256 KB or more than 50 lines in one request are rejected. Session heartbeats are accepted without creating an event row. Event fields extracted include exception type/value, first and last stack frames (`culprit`), tags (`release`, `environment`), OS, browser, region and hardware id (`contexts.device.id`).
+- `POST /capture`, `/capture/`, `/batch`, `/batch/` — PostHog-style capture. The key can be supplied in the query string, as a top-level body field, or under `properties.token`; invalid or missing keys return `401`. A body containing only the key is treated as a heartbeat and returns `200`. Batches larger than 500 events return `413`. Per-event fields map to event name (`event` or `unnamed_event`), distinct id (`distinct_id`, `properties.distinct_id`, otherwise `anon`), OS, browser, country, release and environment.
+- `GET /api/system/health` — returns `{"status":"ok"}`.
 
----
+Limits applied before queueing:
 
-## 2. The Asynchronous Ingestion Engine
+- Per-IP token bucket: 100 requests per 60 seconds on ingestion endpoints (loopback addresses skip the project/IP limits for envelope ingestion).
+- Per project+IP quotas: 10-minute window of 5 events / 200 KB and a 24-hour window of 10 events for envelope ingestion; capture uses the same 10-minute and 24-hour windows. Exceeding returns `429` with retry hints.
+- Deduplication: after 50 identical fingerprints (`project-type-value` for Sentry, `project-event-distinct_id` for PostHog) in the active window, further duplicates are accepted with `200` and not stored.
+- Payloads are stored compressed with zstd (level 3). Oversized JSON on capture (>512 KB) is truncated with a marker before storage.
 
-The ingestion pipeline is the bottleneck of any telemetry system. If the ingestion API blocks waiting for a disk write, the entire system collapses under spike loads.
+The ingestion queue is bounded (`INGEST_CHANNEL_SIZE`, default 50,000). When full, requests receive `429` with a short retry hint instead of unbounded memory growth. A background worker flushes batches of `INGEST_BATCH_SIZE` (default 500) or every `INGEST_BATCH_INTERVAL_SECS` (default 1 second) in per-project transactions.
 
-### 2.1 The Tokio MPSC Buffer Pattern
-When a client SDK (like Sentry or PostHog) sends an HTTP POST request, FortenLog does **not** write to the database. 
+## Storage
 
-Instead, the Axum HTTP handler serializes the JSON payload and pushes it into a `tokio::sync::mpsc::channel`.
-```rust
-// Inside the Axum Handler
-let event = TelemetryEvent::parse(payload);
-let _ = state.ingest_tx.send(event).await; 
-return Ok(StatusCode::OK); // Client receives 200 OK instantly
-```
-This channel is initialized with a massive capacity (default `50,000`). If a newly deployed bug causes your frontend to fire 10,000 exceptions per second, the channel absorbs the spike entirely in RAM, preventing the HTTP layer from locking up.
+- `system.db`: users, sessions, projects registry, system settings, audit logs, API keys, uptime monitors/logs, AI configuration, AI chats/messages/proposals, dashboards, usage stats.
+- `projects/<project_id>.db`: `events`, `issues`, `payloads` (zstd-compressed event JSON), `sessions`, and `analytics_rollups`.
+- SQLite PRAGMAs: WAL mode, `synchronous=NORMAL`, 8 MB page cache (`cache_size=-8192`), 32 MB mmap, `temp_store=MEMORY`, `busy_timeout=5000`; system DB uses `wal_autocheckpoint=1000`, project DBs use `wal_autocheckpoint=2000`.
+- Retention: a maintenance worker runs hourly (and on startup) to enforce per-project retention (`retention_days`, default 14 days, clamped 1–3650; project rows also retain PostHog rollups longer, at least 420 days) by deleting old raw events/payloads/sessions/rollups. Older PostHog payload `properties` are masked when they exceed `compression_age_days` (default 30 days).
+- Manual/admin maintenance: `VACUUM`, per-project and system backups via `VACUUM INTO` or SQLite backup API into `data/backups/`.
+- Per-project query cache: bounded Moka cache sized by the project's `cache_size_mb` setting (default 256 MB weight limit).
 
-### 2.2 The Batch Processing Worker
-A dedicated background asynchronous task (`ingestion_worker`) continuously monitors the receiving end of the channel. It employs a dynamic batching algorithm using `try_recv`:
+## Analytics and dashboards
 
-### 2.2 Async Batch Worker
-A background worker (`ingestion_worker`) continuously drains this channel.
-- **Transaction Batching**: Instead of executing 500 individual `INSERT` commands, the worker dequeues up to 500 events and writes them inside a **single, unified SQLite transaction**.
-- **The Result**: We collapse 500 disk I/O operations into 1 file-system commit. This fundamentally bypasses SQLite's concurrency limitations, allowing FortenLog to ingest **tens of thousands of requests per second** on standard SSDs.
+Events are normalized at ingestion: OS/browser names are canonicalized (for example Linux distros collapse into `linux`/`linux`, Electron process names into `electron`), and version/arch/RAM/platform fields can be mapped with project-level aliases. Dashboard queries run in the metrics engine (`/api/dashboard/metric`, catalog API) and support the query types documented in `docs/WIDGET_SCHEMA.md`. Dashboards are stored as JSON definitions and can be edited in the builder or through AI proposals.
 
-### 2.3 Real-World Resource Scaling
-Because of the complete removal of network boundaries (no separate database server, no Redis, no Kafka) and the zero-cost abstractions of Rust, the resource footprint is staggeringly low.
+## Security summary
 
-It is designed to run flawlessly even on low-end virtual machines:
-* 🟢 **Idle State:** Negligible system footprint, requiring minimal background CPU cycles and RAM.
-* 🟡 **Sustained Traffic:** Thanks to batching, disk write commits are minimal compared to incoming requests, keeping CPU and memory overhead extremely light.
-* 🔴 **Massive Spikes:** The Tokio MPSC buffer dynamically absorbs sudden bursts, keeping memory consumption safe and bounded without risk of OOM crashes, while API response latency remains sub-millisecond.
+- Argon2id password hashing; sessions use 256-bit random tokens with only a hash stored server-side; `HttpOnly`, `SameSite=Strict` cookies, secure prefix on HTTPS.
+- CSRF protection on state-changing browser APIs via the `X-FortenLog-Request` header and Origin checks; session-auth middleware applies it except for the login endpoint.
+- Role-based access: admins have full access; non-admin users are restricted to their assigned projects.
+- Personal access tokens for `/v1` are stored hashed, support scopes, project binding, optional expiry and IP/CIDR allowlist.
+- PII keys (`password`, `token`, `api_key`, etc.) are stripped from incoming payloads; IP addresses are masked before storage.
+- Outbound URL validation blocks private/loopback/link-local targets by default (configurable via `FORTENLOG_OUTBOUND_ALLOWED_CIDRS`), including monitor targets and GitHub requests.
+- Audit log records administrative actions and API-key issue updates; IPs are masked.
+- Known limitations are documented in the root README (for example TOTP is not enforced at login, WebAuthn mock only when explicitly enabled, no alert delivery engine).
 
----
+## What this architecture is not
 
-## 3. Storage Architecture: Multi-Tenant SQLite
-
-Dumping heterogeneous telemetry from multiple projects into a single PostgreSQL database creates a "noisy neighbor" problem. A heavy analytical query on Project A's data will thrash the buffer pool and slow down Project B's ingestion.
-
-### 3.1 Strict Physical Isolation
-FortenLog uses a **Multi-Tenant SQLite** architecture. 
-- `system.db`: Stores global configurations, user credentials, and uptime monitors.
-- `projects/project_id.db`: Every project gets its own isolated `.db` file. 
-
-Pools are managed dynamically via `r2d2` and cached in a thread-safe `DashMap`. If a project is deleted, the file is simply unlinked from the filesystem—no expensive `DELETE FROM ... WHERE project_id = ?` queries required.
-
-### 3.2 Industrial PRAGMA Tuning
-SQLite is often mistakenly viewed as a "toy" database. When configured correctly, it outperforms traditional RDBMS for local workloads. We apply the following `PRAGMA` hooks on every connection:
-
-- **`journal_mode=WAL`**: Write-Ahead Logging allows simultaneous, non-blocking reads and writes.
-- **`synchronous=NORMAL`**: Relies on the WAL checkpoint for data integrity rather than syncing every transaction. Safe, and 10x faster.
-- **`mmap_size=268435456`**: Maps up to 256MB of the database directly into the RAM address space. The OS page cache handles reads natively, bypassing the kernel context switch overhead entirely. Dashboard analytical queries are subsequently executed at memory speeds.
-- **`temp_store=MEMORY`**: Forces SQLite to use RAM for temporary indices and sorting operations (e.g., complex `GROUP BY` dashboard queries), saving NVMe wear.
-
----
-
-## 4. Deduplication & Storage Policies
-
-A primary pain point for developers is runaway disk usage. Telemetry databases often bloat to hundreds of gigabytes, crashing the host server.
-
-FortenLog solves this natively through application-layer data engineering.
-
-### 4.1 Zstd Payload Compression
-Sentry crash dumps often contain massive stack traces and deep contextual variables. Before touching the disk, FortenLog compresses the raw JSON payload using the `zstd` algorithm.
-```rust
-// Zstd compression before DB insertion
-let compressed = zstd::stream::encode_all(raw_json.as_bytes(), 3)?;
-```
-This reduces the raw storage footprint by 60-80% immediately.
-
-### 4.2 PostHog Analytics Rollups
-To retain analytical data forever without infinite disk growth, FortenLog performs intelligent deduplication.
-When an event arrives, volatile fields (like random distinct IDs or timestamps) are stripped. The remaining JSON structure is hashed (SHA-256). Identical structures are aggregated into a daily bucket:
-
-```sql
-INSERT INTO analytics_rollups (event_name, properties_hash, count, date_bucket)
-VALUES (?, ?, 1, ?)
-ON CONFLICT DO UPDATE SET count = count + 1;
-```
-If a user clicks a "Buy" button 10,000 times in a day, FortenLog stores **1 row** with a `count = 10000`, rather than 10,000 rows.
-
-### 4.3 14-Day GDPR Data Pruning
-The `storage_policy_worker` runs continuously in the background. It sweeps the `events` and `payloads` tables, permanently deleting raw records that are older than 14 days. 
-Because long-term statistical trends are preserved in the `analytics_rollups` table, you maintain accurate "Daily Active Users" and "Click Conversions" for years, while legally and safely purging sensitive IP addresses and user agents.
-
----
-
-## 5. Security Architecture
-
-### 5.1 CSRF & Integration Exemptions
-Administrative dashboard routes are heavily guarded by CSRF tokenization (enforced via a custom `X-FortenLog-Request` header). 
-However, public ingestion endpoints (`/capture/`, `/api/*/envelope/`) are explicitly bypassed in the Axum middleware. This architectural choice guarantees that third-party SDKs (which cannot easily send custom headers) work flawlessly as drop-in replacements.
-
-### 5.2 Moka Rate Limiting
-Public endpoints are protected by tiered in-memory `Moka` caches:
-- **IP Rate Limit**: Limits sudden bursts from abusive clients (e.g., 1000 requests per minute).
-- **Spam Deduplication**: The `user_spam_cache` records the combination of a Crash Fingerprint and a Hardware ID. If a broken client sends the same exception in an infinite loop, FortenLog detects the cache hit, drops the raw payload, and merely increments the issue `count`.
-
-### 5.3 Stealth Authentication
-When "Stealth Mode" is enabled, the backend intercepts all unauthorized access attempts and returns a uniform `404 Not Found` rather than `401 Unauthorized`. This prevents automated scanners and botnets from identifying the presence of the FortenLog portal, neutralizing credential brute-forcing entirely.
-
----
-
-## 6. Mitigating Architectural Bottlenecks
-
-While FortenLog is heavily optimized, operating at 10,000+ RPS pushes single-node architecture to its physical limits. We explicitly address the three most common bottlenecks:
-
-### 6.1 WAL File Bloat (Checkpoints)
-At 10,000 RPS (20 massive batch commits per second), SQLite writes heavily to the `-wal` file. If the background checkpoint process cannot keep up with the write velocity, the WAL file can bloat to gigabytes, slowing down reads.
-**Mitigation:** We tune `PRAGMA wal_autocheckpoint=2000;`. This forces SQLite to passively move WAL data into the main database file in small, frequent ~16MB chunks rather than letting it grow uncontrollably.
-
-### 6.2 SQLITE_BUSY During Heavy Analytics
-While WAL allows simultaneous readers and writers, when SQLite performs a background `CHECKPOINT`, it can momentarily acquire an exclusive lock. If a user runs a heavy custom dashboard query at that exact millisecond, SQLite natively throws a `SQLITE_BUSY` error.
-**Mitigation:** We strictly enforce `PRAGMA busy_timeout=5000;` on all connection pools. If a checkpoint locks the database, analytical read queries gracefully pause and wait for up to 5 seconds instead of failing, completely neutralizing `SQLITE_BUSY` exceptions.
-
-### 6.3 High Availability & SPOF (Single Point of Failure)
-FortenLog trades distributed consensus (like Kafka/Elasticsearch clusters) for phenomenal single-node speed. The downside is that if the physical NVMe drive dies, the data is lost.
-**Mitigation:** Telemetry data is inherently ephemeral. For disaster recovery, we recommend:
-1. Using provider-level Block Storage Snapshots (e.g., AWS EBS or DigitalOcean Volumes).
-2. Utilizing the built-in FortenLog `/api/system/backups` endpoints to stream encrypted SQLite copies to cold storage (S3) via daily Cron jobs.
-
----
-
-## Conclusion
-FortenLog is not just a script writing JSON to a database. It is a highly engineered, deeply optimized, multi-tenant time-series engine. By deeply understanding and exploiting the boundaries between asynchronous Rust, memory-mapped I/O, and SQLite WAL mechanics, it achieves a rare balance: industrial scale performance with the operational simplicity of a single binary.
+- It is not a horizontally scaled or clustered system: ingestion, queueing and SQLite all live on one node. Capacity depends on disk speed, retention settings and query load; no published benchmark numbers are available.
+- SQLite snapshots are consistent per database, not globally across databases.
+- There is no built-in alert delivery (SMTP/webhook transport). SMTP/webhook settings in the UI store configuration values only.

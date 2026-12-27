@@ -1,94 +1,72 @@
-# 🎨 FortenLog Enterprise User Interface & Experience Guide
+# FortenLog User Interface Guide
 
-This document provides a comprehensive, production-grade review of the **FortenLog Telemetry Portal User Interface (UI) and User Experience (UX)**. It details our design language, interactive panels, data-rich explorer screens, administrative controls, and system workflows.
+FortenLog's UI is a single-page vanilla JS application served from the Rust binary. Routes are path-based (for example `/issues`, `/analytics`, `/ai`, `/settings/ai_settings`) and state is kept in the URL where supported. The interface has a dark and light theme.
 
----
+## Navigation
 
-## 🖤 1. Core Design Language & Theme
+The left sidebar contains the primary sections:
 
-FortenLog implements a premium **Glassmorphism Dark Theme** designed to offer maximum visual comfort for engineers, site reliability managers, and administrators during long debugging sessions.
+- **Issues** — error grouping and stack traces (Sentry-style events)
+- **Analytics** — per-project usage insights and breakdowns (PostHog-style events)
+- **Uptime** — HTTP(S) monitors and availability history
+- **Users** — user administration (admin)
+- **AI** — AI assistant chat workspace
+- **Settings** — profile, security, storage, audit, API keys, AI settings (admin sections depend on role)
+- **Docs** — Platform Documentation
 
-### A. Color Palette Design System
-* **Slate Background (`#0d1117`)**: Deep, low-fatigue dark slate background, minimizing eye strain under low-light environments.
-* **Muted Card Surfaces (`#161b22`)**: Semi-transparent, container surfaces with thin `#30363d` borders to establish clean structural depth.
-* **Toxic Red Alert (`#f85149`)**: High-visibility warning accents indicating active errors, crash states, and unresolved issue counts.
-* **Emerald Success (`#2ea44f`)**: Cool green accents highlighting resolved issues, optimal latencies, and healthy monitor states.
-* **Electric Cyan (`#58a6ff`)**: Focus borders and dynamic interactive elements, guiding user actions across the screen.
+A project selector appears where a screen is project-scoped. **Analytics and dashboards are per project only**; the "all projects" option is not supported for analytics.
 
-### B. Typography & Micro-Animations
-* **Local Typography**: Uses locally compiled, highly readable sans-serif Google Fonts (*Outfit* and *Inter*) rather than basic system fallback typography, ensuring consistent layout render engines.
-* **Interactive Hover States**: All buttons, links, tables, and selectors implement smooth hover transitions (`transition: all 0.2s ease`) and glowing border drops to elevate tactile user interaction.
+## Issues
 
----
+- Issue list with filters (status, search) and sorting; status and suppression controls, resolved version.
+- Issue detail view with occurrences, affected users (via HWID/distinct id), timeline, metadata (OS, browser, release, environment) and parsed stack frames with in-app/out-of-app hints.
+- Sample events in an issue with the decompressed JSON payload (when still retained).
+- Actions such as resolving an issue (optionally in a version), unsuppressing, or deleting, depending on permissions. These actions are audited.
 
-## 📊 2. Main Executive Dashboard
+## Analytics & Insights
 
-The central dashboard serves as the primary platform control center, organizing real-time aggregated metrics into an intuitive grid layout for quick assessment of system health.
+- Requires selecting a project; otherwise the page explains that analytics are available per project.
+- Summary KPIs (events, issues, crash-free sessions, etc.), OS/browser share bars shown as **percentages of unique users**, event distribution cards, and a release table with stability/adoption information.
+- Values come from aggregated queries over project events, not live dashboards here; for custom charts use the **Dashboard Builder** (available from the Issues/Analytics area), where widgets, presets, templates and JSON import/export live.
+- The dashboard builder is documented in [WIDGET_SCHEMA.md](WIDGET_SCHEMA.md) and in the in-app **Platform Documentation → Dashboards & Widgets**.
 
-### Dashboard Grid Layout:
-1. **System Metric Banners (Top Row)**: A row of card-style indicators showing live absolute values: Total Ingested Events, Unresolved Issues, Resolved Issues, and Active Uptime Monitors.
-2. **Release Stability Stream (Left Column)**: A real-time timeline visualizing software stability ratios per release version. Renders dynamic health indexes to highlight performance degradations across active versions.
-3. **Aggregated Client Profiles (Right Column)**: Contextual widget panels showing distribution charts of client devices, operating systems, browser engines, and regional origins.
-4. **Administrative Quick Actions (Header/Control Bar)**: Action triggers enabling one-click database backups and automated system vacuums directly from the primary navigation bar.
-* **Release Stability Analytics**: Visualizes the stability percentage of software releases by comparing error-free sessions against total logs, helping teams identify faulty rollouts immediately.
-* **Aggregated Client Profiles**: Beautiful, local distribution charts representing client contexts (Operating System shares, Browser ratios, and Regional locations).
-* **Database Quick Actions**: Prompts one-click global maintenance triggers, allowing administrators to initiate database vacuums or secure backup archives without leaving the dashboard.
+## Uptime
 
----
+- Lists monitors with current status, latest latency, 24-hour uptime percentage and a recent probe history bar.
+- Admins can add monitors (name, URL, interval) and delete them. New monitor URLs are validated to block private/loopback/link-local targets unless explicitly allowed by deployment configuration.
+- Probe logs older than 30 days are pruned. State changes are logged to the system log (`[SYSTEM_ALERT]` / `[SYSTEM_INFO]`); there is no built-in SMTP/webhook notification delivery.
 
-## 🔎 3. Event Explorer & Custom Query Panel
+## Settings
 
-An advanced, flexible telemetry inspector enabling engineers to slice and search massive log streams.
+- **Profile / Security**: password change, TOTP setup (setup/verify flow exists; note that TOTP is not currently enforced at login — see README limitations), WebAuthn passkey registration (the mock authenticator is disabled unless `FORTENLOG_ALLOW_MOCK_WEBAUTHN=true`).
+- **Projects**: create/edit projects, view DSN and ingestion API key, retention days, per-project cache size, optional GitHub repository (`owner/repo`), copy DSN.
+- **Storage** (admin): per-project database sizes, event counts, free disk space, last vacuum, per-project backup/vacuum actions, system backup/list/delete/restore, and system vacuum.
+- **Audit** (admin): view system audit log entries; administrators can clear the audit log (the action itself is audited).
+- **API Keys** (admin): create/rotate/revoke personal access tokens for `/v1`, with scopes, project binding, optional expiry and IP allowlist. Tokens are shown once.
+- **AI Settings** (admin): configure the AI provider/endpoint/model, API key storage, GitHub token, limits (context, output, monthly budget, history TTL, compaction, rollback window), test connection and view token usage statistics by period.
+- **Notifications**: SMTP and webhook configuration forms exist in settings; they store settings only. No alert delivery worker is implemented.
 
-* **Advanced Search Filters**: Filters log lists by Release Version, Browser Type, Operating System, Severity Level, and Custom Environments (e.g., `production`, `staging`, `local-dev`).
-* **Interactive Raw SQL execution**: A secure, read-only console enabling administrators to run custom raw SQL statements directly against database indexes for deep analytical reports (e.g., `SELECT COUNT(*), hwid FROM events GROUP BY hwid`).
-* **Unified CSV Export**: Allows instant extraction of filtered explorer views into highly structured CSV files for downstream processing or compliance audits.
+## AI Assistant
 
----
+The **AI** section is a chat workspace with multiple conversations:
 
-## 🐛 4. Issue Triage & normalized Stack Trace Inspector
+- Create chats (optionally associated with a project or issue), switch between them, clear messages, delete chats.
+- Ask questions about issues, metrics and the app UI; the assistant can call read-only tools (projects, issues, dashboards, metric queries, GitHub file browsing when a repository is linked to the project).
+- It can propose dashboards/widgets. Proposals appear in the chat with **Accept** and **Reject**; accepted changes can be **Reverted** within the configured rollback window (default 60 minutes) unless overwritten by later edits.
+- Usage/budget status is shown; requests fail with a budget error when the monthly token limit is reached.
+- Defaults: context limit 100,000 tokens, compaction at 80%, 24-hour history TTL, monthly token limit 50,000,000 — all configurable in AI Settings. Provider request format is auto-selected (OpenAI chat or Anthropic messages) based on provider and model, with explicit `cache_control` blocks for the Anthropic-message format and session headers required by commandcode/opencode providers.
 
-The primary debugging screen designed to minimize **Mean Time To Resolution (MTTR)**.
+## Users
 
-* **Detailed Issue Metadata**: Lists total occurrences, chronological timeline (First Seen vs Last Seen timestamps), and unique affected users (based on hardware UID - HWID logs).
-* **Normalized Stack Trace Highlighting**: Displays beautiful, formatted traceback loops. Automatically highlights the specific code lines and source files where execution panicked.
-* **Exception Suppress & Resolution Rules**:
-  * **Mark as Resolved**: Declares an issue resolved in a future version (e.g., `v3.1.0`), preventing the issue from re-opening if it occurs in an older build.
-  * **Suppress**: Temporarily suppresses issue alerts. The background worker will continue incrementing stats but won't clutter the triage streams.
-  * **Delete**: Completely purges the exception and all dependent logs from SQLite storage blocks.
+Admin screen for creating/editing users, roles and allowed projects. Session auth is cookie-based; non-admin users only see projects assigned to them.
 
----
+## Docs
 
-## ⚙️ 5. Project Registry & Database Management
+In-app **Platform Documentation** with quickstart, API, data collection, dashboards, AI, integrations (Next.js, Electron, Python, Java, C#, Go, Rust), security, databases, monitoring, deployment and troubleshooting. It includes search, a table of contents per section, deep links to sections via `#doc-<section>` and copy buttons on code examples.
 
-Enables administrators to create and manage independent tenants and audit storage footprints.
+## Not present in the UI
 
-* **Tenant Registry**: Add new applications with custom names, and instantly acquire integration keys (e.g., PostHog tokens or Sentry DSN URLs).
-* **Storage Footprint Tracker**: Visualizes exact file sizes on disk (in megabytes) for each project database file (`data/projects/*.db`).
-* **Disk Reclaim Actions**:
-  * **Run Database Vacuum**: Reclaims unused storage pages and shrinks database file footprints.
-  * **Create Project Backup**: Triggers an isolated database snapshot, archiving historical logs into compressed files.
-  * **Clear All Project Data**: Purges database logs while keeping project structures and API keys intact.
-
----
-
-## 🔒 6. Security & Access Control Panel
-
-A hardened administration module containing access rules and audit mechanisms.
-
-* **TOTP Two-Factor Authentication (2FA)**:
-  * **Local QR Engine**: Generates high-contrast QR setup blocks locally on a canvas element, keeping authentication setup details 100% offline.
-  * **Recovery Codes**: Generates encrypted single-use codes to guarantee administrative restoration during device loss.
-* **WebAuthn / Passkey registration**: Allows users to bind biometric keys (Windows Hello, TouchID, YubiKeys) for secure, passwordless authentication.
-* **Master Password Overhaul**: Argon2id complexity validator ensuring administrators only input highly secure access keys.
-* **Global System Audit Logs**: A read-only audit log viewer exposing every critical system event (e.g., `admin_user reset TOTP 2FA`, `created_project_backup default`, `resolved_issue exception_hash`).
-
----
-
-## 🟢 7. Uptime Monitoring Control Room
-
-Allows administrators to configure active service checking targets and inspect real-time reliability.
-
-* **Service Creation Wizard**: Setup new polling endpoints, configuring target URL, HTTP verification codes, ping frequencies (in seconds), and connection timeout thresholds.
-* **Latency History Charts**: Renders interactive RTT (Round Trip Time) graph charts showing real-time latency variations and target stability history.
-* **Quick Status Badges**: Instantly highlights failed targets using toxic red pulses, while healthy targets display stable green indicators.
+- No raw SQL console.
+- No world map visualization.
+- Optional stealth mode (`FORTENLOG_STEALTH_MODE=true`) returns 404 instead of 401 for failed admin-API authentication; it does not hide the static UI, ingestion routes or the `/v1` API.
+- No fake RPS/binary-size claims in the UI docs.

@@ -8,10 +8,11 @@ FortenLog is built with a security-first mindset while keeping ingestion compati
 - **Sessions:** cryptographically random secrets (256 bits) stored only as a SHA-256 hash, absolute expiry (24 hours by default), idle timeout, HttpOnly/SameSite=Strict cookies (`__Host-` on HTTPS, safe fallback on local HTTP), uniform cookie and Bearer expiry, server-side revocation on logout, password change, account deletion/role downgrade and “revoke other sessions”.
 - **No secret leakage:** session secrets are not returned in login JSON or emitted to logs; the session list shows only non-reusable public identifiers.
 - **WebAuthn:** passwordless login remains supported; mock endpoints are disabled unless `FORTENLOG_ALLOW_MOCK_WEBAUTHN=true` and are not part of the public production surface.
-- **2FA (TOTP)** and password login remain available.
+- **2FA (TOTP)** setup/verify endpoints and password login exist. TOTP is not yet required at login, and WebAuthn login/registration use mock implementations intended for development (`FORTENLOG_ALLOW_MOCK_WEBAUTHN=true`).
 
 ## Authorization
-- **Deny by default:** every administrative route requires a valid server-side session. Public routes are limited to health, login/WebAuthn start/finish (mock policy), and Sentry ingestion endpoints.
+- **Deny by default:** every administrative route requires a valid server-side session. Public routes are limited to health, login/WebAuthn start/finish (mock policy), Sentry envelopes (`/api/:project_id/envelope/`) and PostHog capture/batch (`/capture`, `/batch`).
+- **Stealth mode (optional):** `FORTENLOG_STEALTH_MODE=true` returns `404` instead of `401` when admin-API authentication fails. It does not hide the static UI, ingestion routes or the API-key-authenticated `/v1` API.
 - **Password-change gate:** an account flagged `password_change_required` can only call `/api/system/me`, `/api/system/security/password` and logout.
 - **Role/project isolation:** only administrators can manage users, global settings, API tokens, projects, backups, system diagnostics, audit logs and other administrative operations. Non-admins are restricted to explicitly allowed project IDs and all project-scoped queries verify ownership server-side.
 - **CSRF/origin:** state-changing browser requests require the `X-FortenLog-Request` header; browser requests carrying an `Origin` must match the configured public origin or Host. CORS is split into same-origin admin UI, Bearer-only `/v1` API (no wildcard credentials), and SDK-compatible ingestion.
@@ -46,6 +47,6 @@ FortenLog is built with a security-first mindset while keeping ingestion compati
 - Initial installation prompts for an administrator password; entering it is hidden. Leaving it empty generates a strong random password that is printed **once** at the end of a successful interactive install (with username and panel URL). It is never written to logs, shell history or CI logs, and is not regenerated on updates or normal restarts.
 - `.env` is created with `600` permissions, excluded from Git and Docker build context.
 
-- **GDPR IP Anonymization:** Client IPs are stored in full for the first 14 days (configurable) for troubleshooting, then masked by the background worker (IPv4 `1.2.3.0`, IPv6 truncated prefix) for GDPR/FZ-152 compliance.
-- **Persistent HWID:** Client SDKs should send a persistent hardware/session identifier (`hwid`/`distinct_id`) instead of relying on dynamic IP addresses.
-- **Encryption at Rest:** Store SQLite databases on encrypted volumes (LUKS/BitLocker) and restrict filesystem permissions to the service account.
+- **IP & HWID Privacy:** New events store client IPs masked at ingestion. After `compression_age_days` (default 30), old HWIDs are replaced with `REDACTED`, old IPs are masked, and old PostHog payload properties are deleted by the maintenance worker.
+- **PII Stripping:** Passwords, tokens, secrets, email, user/full names and API keys are recursively removed from ingested payloads. Filesystem paths containing `/Users/` or `\Users\` are masked.
+- **Encryption at Rest:** SQLite databases are plain files; store them on encrypted volumes (LUKS/BitLocker) and restrict filesystem permissions to the service account. AI API keys and the GitHub token are encrypted in `system.db` with AES-256-GCM.
