@@ -127,7 +127,43 @@ async fn admin_routes_require_active_session() {
         .unwrap();
     assert_eq!(app.oneshot(health).await.unwrap().status(), StatusCode::OK);
     drop(db);
-    std::fs::remove_dir_all(dir).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn unknown_api_and_traversal_paths_do_not_fall_back_to_spa() {
+    let dir = std::env::temp_dir().join(format!("fl_spa_{}", uuid::Uuid::new_v4()));
+    let (db, state) = test_state(&dir);
+    let app = build_router(state);
+    for path in [
+        "/api/does-not-exist",
+        "/v1/does-not-exist",
+        "/api/projects/p/issues",
+        "/js/%2e%2e/%2e%2e/etc/passwd",
+    ] {
+        let req = Request::get(path).body(Body::empty()).unwrap();
+        let response = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        if path.starts_with("/api/") || path.starts_with("/v1/") {
+            assert_eq!(
+                response.headers().get("content-type").and_then(|v| v.to_str().ok()),
+                Some("application/json"),
+                "{path}"
+            );
+        }
+    }
+    // SPA client-side route still serves the shell.
+    let req = Request::get("/issues").body(Body::empty()).unwrap();
+    let response = app.oneshot(req).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .starts_with("text/html"));
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 fn test_state(dir: &std::path::Path) -> (Arc<FortenDb>, Arc<AppState>) {

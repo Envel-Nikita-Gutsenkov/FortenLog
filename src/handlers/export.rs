@@ -8,6 +8,19 @@ use std::sync::Arc;
 use crate::handlers::ingest::AppState;
 use crate::handlers::auth::Claims;
 
+/// Sanitize a value for CSV output: neutralizes spreadsheet formula injection
+/// (untrusted telemetry is attacker-controlled) and applies RFC 4180 quoting.
+pub(crate) fn csv_field(value: &str) -> String {
+    let mut out = value.to_string();
+    if matches!(out.chars().next(), Some('=' | '+' | '-' | '@' | '\t' | '\r')) {
+        out.insert(0, '\'');
+    }
+    if out.chars().any(|c| matches!(c, ',' | '"' | '\n' | '\r')) {
+        out = format!("\"{}\"", out.replace('"', "\"\""));
+    }
+    out
+}
+
 #[derive(Deserialize)]
 pub struct ExportParams {
     pub project_id: Option<String>,
@@ -75,16 +88,24 @@ pub async fn export_csv(
                          ORDER BY timestamp DESC LIMIT 5000"
                     ) {
                         let rows = stmt.query_map([], |row| {
+                            let id = row.get::<_, String>(0)?;
+                            let ts = row.get::<_, String>(1)?;
+                            let etype = row.get::<_, String>(2)?;
+                            let os = row.get::<_, Option<String>>(3)?.unwrap_or_default();
+                            let browser = row.get::<_, Option<String>>(4)?.unwrap_or_default();
+                            let region = row.get::<_, Option<String>>(5)?.unwrap_or_default();
+                            let release = row.get::<_, Option<String>>(6)?.unwrap_or_default();
+                            let ip = row.get::<_, Option<String>>(7)?.unwrap_or_default();
                             Ok(format!("{},{},{},{},{},{},{},{},{}\n",
-                                row.get::<_, String>(0)?,
-                                row.get::<_, String>(1)?,
-                                row.get::<_, String>(2)?,
-                                row.get::<_, Option<String>>(3)?.unwrap_or_default(),
-                                row.get::<_, Option<String>>(4)?.unwrap_or_default(),
-                                row.get::<_, Option<String>>(5)?.unwrap_or_default(),
-                                row.get::<_, Option<String>>(6)?.unwrap_or_default(),
-                                row.get::<_, Option<String>>(7)?.unwrap_or_default(),
-                                pid.clone()
+                                csv_field(&id),
+                                csv_field(&ts),
+                                csv_field(&etype),
+                                csv_field(&os),
+                                csv_field(&browser),
+                                csv_field(&region),
+                                csv_field(&release),
+                                csv_field(&ip),
+                                csv_field(&pid),
                             ))
                         });
 

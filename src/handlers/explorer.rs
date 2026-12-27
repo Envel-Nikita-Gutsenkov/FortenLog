@@ -289,17 +289,25 @@ pub async fn export_explorer(
 
                     if let Ok(mut stmt) = conn.prepare(&query) {
                         let rows = stmt.query_map(rusqlite::params_from_iter(sql_params), |row| {
-                            let title = row.get::<_, Option<String>>(6)?.unwrap_or_default().replace(",", " ").replace("\n", " ");
+                            use crate::handlers::export::csv_field;
+                            let id = row.get::<_, String>(0)?;
+                            let ts = row.get::<_, String>(1)?;
+                            let etype = row.get::<_, String>(2)?;
+                            let title = row.get::<_, Option<String>>(6)?.unwrap_or_default();
+                            let os = row.get::<_, Option<String>>(3)?.unwrap_or_default();
+                            let browser = row.get::<_, Option<String>>(4)?.unwrap_or_default();
+                            let region = row.get::<_, Option<String>>(5)?.unwrap_or_default();
+                            let ip = row.get::<_, Option<String>>(7)?.unwrap_or_default();
                             Ok(format!("{},{},{},{},{},{},{},{},{}\n",
-                                row.get::<_, String>(0)?,
-                                row.get::<_, String>(1)?,
-                                row.get::<_, String>(2)?,
-                                title,
-                                row.get::<_, Option<String>>(3)?.unwrap_or_default(),
-                                row.get::<_, Option<String>>(4)?.unwrap_or_default(),
-                                row.get::<_, Option<String>>(5)?.unwrap_or_default(),
-                                row.get::<_, Option<String>>(7)?.unwrap_or_default(),
-                                pid.clone()
+                                csv_field(&id),
+                                csv_field(&ts),
+                                csv_field(&etype),
+                                csv_field(&title),
+                                csv_field(&os),
+                                csv_field(&browser),
+                                csv_field(&region),
+                                csv_field(&ip),
+                                csv_field(&pid),
                             ))
                         });
 

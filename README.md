@@ -329,7 +329,8 @@ Common settings:
 | --- | --- |
 | `PORT` | HTTP listen port (default `3000`). |
 | `FORTENLOG_BIND_ADDR` | Listen address for the binary (default `0.0.0.0`; containers bind internally and Compose publishes to `127.0.0.1`). |
-| `FORTENLOG_DATABASE_URL` | Path to the system database inside the container/data directory. |
+| `FORTENLOG_DATA_DIR` | Data directory for `system.db`, `projects/` and backups (default `./data`). Takes precedence over `FORTENLOG_DATABASE_URL`. |
+| `FORTENLOG_DATABASE_URL` | Optional path/URL (`/app/data/fortenlog.db` or `sqlite:///app/data/fortenlog.db`) whose parent directory (or the value itself if it has no `.db` extension) is used as the data directory when `FORTENLOG_DATA_DIR` is unset. |
 | `FORTENLOG_ADMIN_USER`, `FORTENLOG_ADMIN_PASS` | Initial administrator credentials used on first start. |
 | `FORTENLOG_TRUSTED_PROXIES` | Comma-separated IP/CIDR ranges whose forwarded client IP headers are trusted. |
 | `FORTENLOG_PUBLIC_ORIGIN` | Public HTTPS origin (`https://...`) used for origin checks and Secure cookies. |

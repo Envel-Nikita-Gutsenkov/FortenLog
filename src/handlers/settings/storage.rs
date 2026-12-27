@@ -97,6 +97,15 @@ pub async fn get_storage_stats(
     })))
 }
 
+#[cfg(unix)]
+fn set_private_mode(path: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+}
+
+#[cfg(not(unix))]
+fn set_private_mode(_path: &std::path::Path, _mode: u32) {}
+
 fn valid_backup_filename(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 200
@@ -124,7 +133,9 @@ pub async fn create_backup(
         let backups_dir = db.base_path.join("backups");
         let backup_path = backups_dir.join(format!("{}_{}.db", id_for_task, chrono::Utc::now().timestamp()));
         std::fs::create_dir_all(&backups_dir).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        set_private_mode(&backups_dir, 0o700);
         conn.execute("VACUUM INTO ?1", [backup_path.to_string_lossy().to_string()]).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        set_private_mode(&backup_path, 0o600);
         Ok::<_, StatusCode>(StatusCode::OK)
     }).await;
 
@@ -149,7 +160,9 @@ pub async fn create_system_backup(
         let backups_dir = db.base_path.join("backups");
         let backup_path = backups_dir.join(format!("system_{}.db", chrono::Utc::now().timestamp()));
         std::fs::create_dir_all(&backups_dir).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        set_private_mode(&backups_dir, 0o700);
         conn.execute("VACUUM INTO ?1", [backup_path.to_string_lossy().to_string()]).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        set_private_mode(&backup_path, 0o600);
         Ok::<_, StatusCode>(StatusCode::OK)
     }).await;
 
@@ -368,14 +381,42 @@ pub async fn restore_system_backup(
                 return Err(StatusCode::BAD_REQUEST);
             }
 
+            // Validate the snapshot before replacing the live database.
+            {
+                let src = rusqlite::Connection::open_with_flags(
+                    &backup_path,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                ).map_err(|_| StatusCode::BAD_REQUEST)?;
+                let integrity: String = src.query_row("PRAGMA integrity_check", [], |r| r.get(0))
+                    .map_err(|_| StatusCode::BAD_REQUEST)?;
+                if integrity != "ok" {
+                    return Err(StatusCode::BAD_REQUEST);
+                }
+            }
+
             db.remove_project_resources(&project_id);
 
             let project_db_path = db.base_path.join("projects").join(format!("{}.db", project_id));
-            if std::fs::copy(&backup_path, &project_db_path).is_ok() {
-                Ok(StatusCode::OK)
-            } else {
-                Err(StatusCode::INTERNAL_SERVER_ERROR)
+            // Replace atomically via a temporary file and drop stale WAL/SHM
+            // sidecars from the previous database so they are not replayed
+            // against the restored snapshot.
+            let tmp_path = project_db_path.with_extension("db.restore.tmp");
+            let _ = std::fs::remove_file(&tmp_path);
+            if std::fs::copy(&backup_path, &tmp_path).is_err() {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(StatusCode::INTERNAL_SERVER_ERROR);
             }
+            for suffix in ["-wal", "-shm"] {
+                let mut sidecar = project_db_path.as_os_str().to_os_string();
+                sidecar.push(suffix);
+                let _ = std::fs::remove_file(std::path::PathBuf::from(sidecar));
+            }
+            if std::fs::rename(&tmp_path, &project_db_path).is_err() {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(StatusCode::INTERNAL_SERVER_ERROR);
+            }
+            set_private_mode(&project_db_path, 0o600);
+            Ok(StatusCode::OK)
         }
     }).await;
 

@@ -51,10 +51,20 @@ if ! docker exec -i "$container" sh -eu > "$tmp" <<'SNAPSHOT'
 umask 077
 command -v sqlite3 >/dev/null 2>&1 || { echo 'sqlite3 CLI not available inside container' >&2; exit 1; }
 command -v tar >/dev/null 2>&1 || { echo 'tar not available inside container' >&2; exit 1; }
-cd /app/data
+data_dir="${FORTENLOG_DATA_DIR:-}"
+if [ -z "$data_dir" ] && [ -n "${FORTENLOG_DATABASE_URL:-}" ]; then
+    raw="${FORTENLOG_DATABASE_URL#sqlite://}"
+    case "$raw" in
+        *.db) data_dir="${raw%/*}"; [ -n "$data_dir" ] || data_dir='/' ;;
+        *) data_dir="$raw" ;;
+    esac
+fi
+data_dir="${data_dir:-/app/data}"
+case "$data_dir" in /*) ;; *) echo "Data directory must be absolute: $data_dir" >&2; exit 1 ;; esac
+cd "$data_dir"
 [ ! -L projects ] || exit 1
 [ ! -e projects ] || [ -d projects ] || exit 1
-stage=$(mktemp -d /app/data/.snapshot.XXXXXXXX)
+stage=$(mktemp -d "./.snapshot.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/projects"
 found=0

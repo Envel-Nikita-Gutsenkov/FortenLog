@@ -42,6 +42,35 @@ pub mod handlers {
 pub mod security;
 pub mod outbound;
 
+/// Resolve the data directory from explicit configuration, falling back to the
+/// parent directory of `FORTENLOG_DATABASE_URL` (e.g. `/app/data/fortenlog.db`
+/// -> `/app/data`) and finally `./data`.
+fn resolve_data_dir() -> std::path::PathBuf {
+    if let Ok(dir) = std::env::var("FORTENLOG_DATA_DIR") {
+        let dir = dir.trim();
+        if !dir.is_empty() {
+            return std::path::PathBuf::from(dir);
+        }
+    }
+    if let Ok(raw) = std::env::var("FORTENLOG_DATABASE_URL") {
+        let raw = raw.trim();
+        let stripped = raw.strip_prefix("sqlite://").unwrap_or(raw);
+        if !stripped.is_empty() {
+            let path = std::path::Path::new(stripped);
+            if path.extension().and_then(|e| e.to_str()) == Some("db") {
+                if let Some(parent) = path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        return parent.to_path_buf();
+                    }
+                }
+            } else {
+                return path.to_path_buf();
+            }
+        }
+    }
+    std::path::PathBuf::from("./data")
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
@@ -53,7 +82,8 @@ async fn main() -> anyhow::Result<()> {
         .with(tracing_subscriber::fmt::layer())
         .init();
 
-    let db_manager = Arc::new(FortenDb::new("./data")?);
+    let data_dir = resolve_data_dir();
+    let db_manager = Arc::new(FortenDb::new(&data_dir)?);
     // 50k channel buffer: handles bursts of 1000 traces/sec for ~50 seconds without backpressure
     let channel_cap: usize = std::env::var("INGEST_CHANNEL_SIZE")
         .ok().and_then(|v| v.parse().ok()).unwrap_or(50_000);
@@ -85,8 +115,8 @@ async fn main() -> anyhow::Result<()> {
                     let mut raw = [0u8; 24];
                     rand::rngs::OsRng.fill_bytes(&mut raw);
                     let generated = raw.iter().map(|b| format!("{:02x}", b)).collect::<String>();
-                    let path = std::path::Path::new("./data/.initial_admin_password");
-                    let _ = std::fs::create_dir_all("./data");
+                    let path = db_manager.base_path.join(".initial_admin_password");
+                    let _ = std::fs::create_dir_all(&db_manager.base_path);
                     #[cfg(unix)]
                     let file = {
                         use std::os::unix::fs::OpenOptionsExt;
@@ -95,14 +125,14 @@ async fn main() -> anyhow::Result<()> {
                             .create(true)
                             .truncate(true)
                             .mode(0o600)
-                            .open(path)
+                            .open(&path)
                     };
                     #[cfg(not(unix))]
                     let file = std::fs::OpenOptions::new()
                         .write(true)
                         .create(true)
                         .truncate(true)
-                        .open(path);
+                        .open(&path);
                     if let Ok(mut f) = file {
                         use std::io::Write;
                         let _ = writeln!(f, "{}", generated);
@@ -110,9 +140,9 @@ async fn main() -> anyhow::Result<()> {
                     #[cfg(unix)]
                     {
                         use std::os::unix::fs::PermissionsExt;
-                        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+                        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
                     }
-                    println!("[SECURITY] Generated initial admin password stored in ./data/.initial_admin_password (mode 600).");
+                    println!("[SECURITY] Generated initial admin password stored in {} (mode 600).", path.display());
                     generated
                 }
             };
@@ -451,6 +481,38 @@ fn build_router(state: Arc<AppState>) -> Router {
             let path = full_path.trim_start_matches('/');
 
             tracing::debug!("FALLBACK_REQUEST: raw='{}', resolved='{}'", full_path, path);
+
+            // Never treat encoded traversal or backslash paths as SPA routes.
+            let lower = path.to_ascii_lowercase();
+            if path.contains("..")
+                || path.contains('\\')
+                || path.contains('\0')
+                || lower.contains("%2e")
+                || lower.contains("%2f")
+                || lower.contains("%5c")
+            {
+                return axum::response::Response::builder()
+                    .status(axum::http::StatusCode::NOT_FOUND)
+                    .body(axum::body::Body::empty())
+                    .unwrap();
+            }
+
+            // Unknown API routes must return a JSON 404 instead of the SPA shell.
+            if path == "api"
+                || path.starts_with("api/")
+                || path == "v1"
+                || path.starts_with("v1/")
+                || path == "capture"
+                || path.starts_with("capture/")
+                || path == "batch"
+                || path.starts_with("batch/")
+            {
+                return axum::response::Response::builder()
+                    .status(axum::http::StatusCode::NOT_FOUND)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from("{\"error\":\"Not found\"}"))
+                    .unwrap();
+            }
 
             if path.is_empty() || path == "index.html" {
                 let index = Asset::get("index.html").expect("index.html not found");
