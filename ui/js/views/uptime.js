@@ -94,16 +94,16 @@ export function renderUptime(container) {
                 </div>
             ` : `
                 <div class="card" style="padding: 0; overflow: hidden; border-radius: 16px;">
-                    <table class="issue-table" style="width: 100%; border-collapse: separate; border-spacing: 0;">
+                    <table class="issue-table" style="width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed;">
                         <thead>
                             <tr>
-                                <th style="width: 40px; padding: 16px 24px;">
+                                <th style="width: 56px; padding: 16px 24px;">
                                     <input type="checkbox" id="uptime-header-checkbox" style="cursor: pointer; width: 16px; height: 16px;">
                                 </th>
-                                <th style="width: 320px;">Name</th>
-                                <th style="width: 240px;">Status &amp; Last Check</th>
-                                <th style="width: 110px;">Avg Latency</th>
-                                <th style="width: 110px;">24h Uptime</th>
+                                <th style="width: 26%;">Name</th>
+                                <th style="width: 22%;">Status &amp; Last Check</th>
+                                <th style="width: 12%;">Avg Latency</th>
+                                <th style="width: 12%;">24h Uptime</th>
                                 <th style="padding-right: 24px;">Uptime History (Last 24h)</th>
                             </tr>
                         </thead>
@@ -134,11 +134,11 @@ export function renderUptime(container) {
                                         </td>
                                         <td style="vertical-align: middle;">
                                             <div style="font-weight: 800; font-size: 14px; color: var(--text-primary);">${escapeHtml(m.name)}</div>
-                                            <div style="display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 11px; margin-top: 4px; font-weight: 600;">
+                                            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; color: var(--text-secondary); font-size: 11px; margin-top: 4px; font-weight: 600;">
                                                 <span style="display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; border-radius: 3px; background: ${isUp ? 'rgba(0,184,148,0.1)' : (isDown ? 'rgba(230,57,70,0.1)' : 'rgba(255,255,255,0.05)')}; color: ${isUp ? '#00b894' : (isDown ? '#e63946' : 'var(--text-secondary)')}; font-size: 9px;">■</span>
                                                 <span>${scheme}</span>
                                                 <span style="opacity: 0.5;">|</span>
-                                                <span style="font-family: 'Roboto Mono', monospace; font-size: 10px;">${escapeHtml(m.url)}</span>
+                                                <span style="font-family: 'Roboto Mono', monospace; font-size: 10px; overflow-wrap: anywhere;">${escapeHtml(m.url)}</span>
                                                 <span style="opacity: 0.5;">|</span>
                                                 <span>${escapeHtml(formatInterval(m.interval_secs))}</span>
                                             </div>

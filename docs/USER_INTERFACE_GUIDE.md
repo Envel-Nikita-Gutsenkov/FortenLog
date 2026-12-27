@@ -34,6 +34,7 @@ A project selector appears where a screen is project-scoped. **Analytics and das
 
 - Lists monitors with current status, latest latency, 24-hour uptime percentage and a recent probe history bar.
 - Admins can add monitors (name, URL, interval) and delete them. New monitor URLs are validated to block private/loopback/link-local targets unless explicitly allowed by deployment configuration.
+- Each monitor is checked on its own configured interval. A first failed probe is retried after 3 seconds without being logged as downtime; confirmed failures back off to 1 minute, 5 minutes, then every 10 minutes until recovery. The page does not auto-refresh so expanded logs, filters, charts and scroll position stay intact; use the global refresh button or reload to fetch new data.
 - Probe logs older than 30 days are pruned. State changes are logged to the system log (`[SYSTEM_ALERT]` / `[SYSTEM_INFO]`); there is no built-in SMTP/webhook notification delivery.
 
 ## Settings

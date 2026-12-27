@@ -910,7 +910,9 @@ async function init() {
 
                     if (auth.isAuthenticated() && !isModalOpen) {
                         const path = store.currentPath || 'issues';
-                        const autoRefreshPaths = ['issues', 'analytics', 'uptime', 'performance'];
+                        // Uptime has expandable logs/filters and charts; full re-renders interrupt interaction and reset scroll.
+                        // It updates via the global refresh button and normal navigation instead.
+                        const autoRefreshPaths = ['issues', 'analytics', 'performance'];
                         if (autoRefreshPaths.includes(path)) {
                             await refreshData();
                         }

@@ -3,7 +3,9 @@ use axum::{
     http::StatusCode,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use tokio::task::JoinHandle;
 use crate::handlers::ingest::AppState;
 use crate::handlers::auth::Claims;
 use uuid::Uuid;
@@ -275,96 +277,159 @@ pub async fn get_monitor_logs(
     Ok(Json(logs))
 }
 
+#[derive(Clone)]
+struct UptimeMonitor {
+    id: String,
+    name: String,
+    url: String,
+    interval_secs: i64,
+    status: String,
+}
+
 pub async fn uptime_worker(db_manager: Arc<crate::db::DbManager>) {
+    // One long-lived task per monitor so each monitor follows its own interval
+    // and failure backoff without re-checking every monitor on a fixed tick.
+    let mut tasks: HashMap<String, JoinHandle<()>> = HashMap::new();
+
     loop {
         let db = Arc::clone(&db_manager);
         let monitors = tokio::task::spawn_blocking(move || {
             if let Ok(conn) = db.get_system_conn() {
-                 let _ = conn.execute("CREATE TABLE IF NOT EXISTS uptime_monitors (id TEXT PRIMARY KEY, project_id TEXT, name TEXT, url TEXT, interval_secs INTEGER, status TEXT DEFAULT 'unknown')", []);
-                 if let Ok(mut stmt) = conn.prepare("SELECT id, name, url, status FROM uptime_monitors") {
-                      return stmt.query_map([], |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, String>(2)?,
-                            row.get::<_, String>(3)?,
-                        ))
-                      }).map(|rows| rows.filter_map(|r| r.ok()).collect::<Vec<_>>()).unwrap_or_default();
-                 }
+                let _ = conn.execute("CREATE TABLE IF NOT EXISTS uptime_monitors (id TEXT PRIMARY KEY, project_id TEXT, name TEXT, url TEXT, interval_secs INTEGER, status TEXT DEFAULT 'unknown')", []);
+                if let Ok(mut stmt) = conn.prepare("SELECT id, name, url, interval_secs, status FROM uptime_monitors") {
+                    return stmt.query_map([], |row| {
+                        Ok(UptimeMonitor {
+                            id: row.get::<_, String>(0)?,
+                            name: row.get::<_, String>(1)?,
+                            url: row.get::<_, String>(2)?,
+                            interval_secs: row.get::<_, i64>(3)?,
+                            status: row.get::<_, String>(4)?,
+                        })
+                    }).map(|rows| rows.filter_map(|r| r.ok()).collect::<Vec<_>>()).unwrap_or_default();
+                }
             }
             Vec::new()
         }).await.unwrap_or_default();
 
-        // Spawn checks in parallel to avoid sequential blocking & slow timeouts
-        for (id, name, url, old_status) in monitors {
-            let db_manager = Arc::clone(&db_manager);
+        let active_ids: HashSet<String> = monitors.iter().map(|m| m.id.clone()).collect();
+        let stale_ids: Vec<String> = tasks.iter()
+            .filter(|(id, handle)| !active_ids.contains(*id) || handle.is_finished())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in stale_ids {
+            if let Some(handle) = tasks.remove(&id) {
+                if !active_ids.contains(&id) {
+                    handle.abort();
+                }
+            }
+        }
 
-            tokio::spawn(async move {
-                let started = std::time::Instant::now();
-                let res = crate::outbound::monitored_get(&url).await;
-                let latency = started.elapsed().as_millis() as i64;
+        for monitor in monitors {
+            if !tasks.contains_key(&monitor.id) {
+                let monitor_id = monitor.id.clone();
+                let db_manager = Arc::clone(&db_manager);
+                let handle = tokio::spawn(run_uptime_monitor(db_manager, monitor));
+                tasks.insert(monitor_id, handle);
+            }
+        }
 
-                let (is_up, status_code) = match res {
-                    Ok((code, _latency)) => (code >= 200 && code < 300, code as i64),
-                    Err(_) => (false, 0),
-                };
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    }
+}
 
-                let status = if is_up { "up" } else { "down" };
+async fn run_uptime_monitor(db_manager: Arc<crate::db::DbManager>, monitor: UptimeMonitor) {
+    let mut previous_status = monitor.status;
+    let mut consecutive_failures: u32 = 0;
+    let base_interval = monitor.interval_secs.clamp(10, 86_400) as u64;
 
-                // State Transition Detection & Notification Dispatch
-                if old_status != "unknown" && old_status != status {
-                    if status == "down" {
-                        tracing::warn!(
-                            "[SYSTEM_ALERT] Uptime monitor '{}' ({}) has gone DOWN! Status: {}, Latency: {}ms",
-                            name, url, status_code, latency
-                        );
-                    } else {
-                        tracing::info!(
-                            "[SYSTEM_INFO] Uptime monitor '{}' ({}) has RECOVERED and is now UP. Latency: {}ms",
-                            name, url, latency
-                        );
+    loop {
+        let started = std::time::Instant::now();
+        let res = crate::outbound::monitored_get(&monitor.url).await;
+        let latency = started.elapsed().as_millis() as i64;
+
+        let (is_up, status_code) = match res {
+            Ok((code, _latency)) => (code >= 200 && code < 300, code as i64),
+            Err(_) => (false, 0),
+        };
+
+        // First failure is unconfirmed: retry after 3 seconds before recording
+        // an outage, so a transient network blip is not counted as downtime.
+        if !is_up && consecutive_failures == 0 {
+            consecutive_failures = 1;
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            continue;
+        }
+
+        let status = if is_up { "up" } else { "down" };
+        let force_log_up = is_up && previous_status == "down";
+
+        if previous_status != "unknown" && previous_status != status {
+            if status == "down" {
+                tracing::warn!(
+                    "[SYSTEM_ALERT] Uptime monitor '{}' ({}) has gone DOWN! Status: {}, Latency: {}ms",
+                    monitor.name, monitor.url, status_code, latency
+                );
+            } else {
+                tracing::info!(
+                    "[SYSTEM_INFO] Uptime monitor '{}' ({}) has RECOVERED and is now UP. Latency: {}ms",
+                    monitor.name, monitor.url, latency
+                );
+            }
+        }
+
+        let id = monitor.id.clone();
+        let db = Arc::clone(&db_manager);
+        let status_owned = status.to_string();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Ok(conn) = db.get_system_conn() {
+                let _ = conn.execute("CREATE TABLE IF NOT EXISTS uptime_logs (monitor_id TEXT, timestamp TEXT DEFAULT CURRENT_TIMESTAMP, latency_ms INTEGER, status_code INTEGER, is_up INTEGER)", []);
+
+                // Smart logging logic:
+                // Always write failed (down) checks and recovery checks.
+                // For stable UP checks, write a baseline telemetry log at most once per 15 minutes.
+                let mut write_log = true;
+
+                if is_up && !force_log_up {
+                    if let Ok(mut exists_stmt) = conn.prepare(
+                        "SELECT 1 FROM uptime_logs WHERE monitor_id = ?1 AND is_up = 1 AND timestamp >= datetime('now', '-15 minutes') LIMIT 1"
+                    ) {
+                        if exists_stmt.exists([&id]).unwrap_or(false) {
+                            write_log = false;
+                        }
                     }
                 }
 
-                let _ = tokio::task::spawn_blocking(move || {
-                    if let Ok(conn) = db_manager.get_system_conn() {
-                        let _ = conn.execute("CREATE TABLE IF NOT EXISTS uptime_logs (monitor_id TEXT, timestamp TEXT DEFAULT CURRENT_TIMESTAMP, latency_ms INTEGER, status_code INTEGER, is_up INTEGER)", []);
+                if write_log {
+                    let _ = conn.execute(
+                        "INSERT INTO uptime_logs (monitor_id, latency_ms, status_code, is_up) VALUES (?1, ?2, ?3, ?4)",
+                        params![id, latency, status_code, if is_up { 1 } else { 0 }],
+                    );
+                }
 
-                        // Smart logging logic:
-                        // Always write failed (down) checks.
-                        // For successful (up) checks, only write a baseline telemetry log if at least 15 minutes have passed since the last baseline log.
-                        let mut write_log = true;
+                let _ = conn.execute("UPDATE uptime_monitors SET status = ?1 WHERE id = ?2", [&status_owned, &id]);
 
-                        if is_up {
-                            if let Ok(mut exists_stmt) = conn.prepare(
-                                "SELECT 1 FROM uptime_logs WHERE monitor_id = ?1 AND is_up = 1 AND timestamp >= datetime('now', '-15 minutes') LIMIT 1"
-                            ) {
-                                if exists_stmt.exists([&id]).unwrap_or(false) {
-                                    // A stable UP log was already written within the last 15 minutes, skip redundant writing!
-                                    write_log = false;
-                                }
-                            }
-                        }
+                // Smart Retention Pruning: Delete all logs older than 30 days (1 month) to save space and resources
+                let _ = conn.execute(
+                    "DELETE FROM uptime_logs WHERE timestamp < datetime('now', '-30 days')",
+                    [],
+                );
+            }
+        }).await;
 
-                        if write_log {
-                            let _ = conn.execute(
-                                "INSERT INTO uptime_logs (monitor_id, latency_ms, status_code, is_up) VALUES (?1, ?2, ?3, ?4)",
-                                params![id, latency, status_code, if is_up { 1 } else { 0 }],
-                            );
-                        }
+        previous_status = status.to_string();
 
-                        let _ = conn.execute("UPDATE uptime_monitors SET status = ?1 WHERE id = ?2", [status, &id]);
-
-                        // Smart Retention Pruning: Delete all logs older than 30 days (1 month) to save space and resources
-                        let _ = conn.execute(
-                            "DELETE FROM uptime_logs WHERE timestamp < datetime('now', '-30 days')",
-                            [],
-                        );
-                    }
-                }).await;
-            });
+        if is_up {
+            consecutive_failures = 0;
+            tokio::time::sleep(std::time::Duration::from_secs(base_interval)).await;
+        } else {
+            consecutive_failures = consecutive_failures.saturating_add(1);
+            let wait_secs = match consecutive_failures {
+                0..=1 => 3,
+                2 => 60,
+                3 => 300,
+                _ => 600,
+            };
+            tokio::time::sleep(std::time::Duration::from_secs(wait_secs)).await;
         }
-
-        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
     }
 }

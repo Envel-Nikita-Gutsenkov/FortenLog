@@ -145,7 +145,8 @@ It fits small and medium-sized self-hosted deployments and teams that prefer a s
 
 ### Uptime monitoring
 
-- HTTP/HTTPS GET probes with configurable interval (10 seconds to 1 day, default 60 seconds).
+- HTTP/HTTPS GET probes with configurable interval (10 seconds to 1 day, default 60 seconds); each monitor runs independently on its own schedule.
+- Failed probes are verified after 3 seconds before being recorded as downtime, then retried with 1 minute, 5 minute and 10 minute backoff until recovery.
 - Tracks status code, latency and up/down state, with recent logs and a 24-hour uptime percentage.
 - Outbound requests are filtered to protect against SSRF (private/loopback/link-local/metadata ranges blocked by default; `FORTENLOG_OUTBOUND_ALLOWED_CIDRS` explicitly allows internal targets).
 

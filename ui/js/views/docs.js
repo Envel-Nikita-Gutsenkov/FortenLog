@@ -2743,6 +2743,10 @@ pub async fn capture(
                                 <h4>Logs &amp; Uptime</h4>
                                 <p>Probe results are stored as logs with timestamp, latency, HTTP status code and an up/down flag. The API returns recent logs, average latency and <code>uptime_percent_24h</code>. Logs older than 30 days are removed by the background worker.</p>
                             </div>
+                            <div class="info-panel">
+                                <h4>Failure verification &amp; backoff</h4>
+                                <p>Each monitor runs on its own configured interval. If a probe fails, the first failure is unconfirmed and retried after 3 seconds; a transient blip is not recorded as downtime. Confirmed failures are retried after 1 minute, then 5 minutes, then every 10 minutes until the endpoint recovers, at which point the normal interval resumes.</p>
+                            </div>
                         </div>
 
                         <h3>Managing Monitors</h3>

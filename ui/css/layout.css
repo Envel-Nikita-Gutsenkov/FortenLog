@@ -119,6 +119,7 @@
 #view-content {
     flex: 1;
     overflow-y: auto;
+    scrollbar-gutter: stable;
     padding: 32px 40px;
     background: var(--bg-main);
     display: flex;
