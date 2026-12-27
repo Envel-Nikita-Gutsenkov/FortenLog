@@ -152,9 +152,11 @@ pub async fn execute_custom_query(
         let conn = pool.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
         if has_custom {
+            // Bound rows loaded into memory for custom-dimension queries.
+            sql.push_str(" LIMIT 5000");
             let mut stmt = conn.prepare(&sql).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
             let sqlite_params = rusqlite::params_from_iter(params.iter());
-            
+
             struct RawRow {
                 hwid: Option<String>,
                 os: Option<String>,
@@ -185,7 +187,7 @@ pub async fn execute_custom_query(
 
             for r in rows {
                 let row = r.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-                
+
                 let payload_json: Value = if let Some(bytes) = row.payload_data {
                     if let Ok(decompressed) = zstd::stream::decode_all(bytes.as_slice()) {
                         serde_json::from_slice(&decompressed).unwrap_or(Value::Null)

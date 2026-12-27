@@ -216,6 +216,7 @@ async fn main() -> anyhow::Result<()> {
             .time_to_idle(std::time::Duration::from_secs(600))
             .time_to_live(std::time::Duration::from_secs(3600))
             .build(),
+        login_rate_limits: Arc::new(dashmap::DashMap::new()),
         ingest_rate_limit_10m: moka::future::Cache::builder()
             .max_capacity(100000)
             .time_to_live(std::time::Duration::from_secs(600))
@@ -287,14 +288,22 @@ async fn main() -> anyhow::Result<()> {
 }
 
 fn build_router(state: Arc<AppState>) -> Router {
+    // Public ingestion router is fully isolated from admin auth middleware and
+    // keeps the original 512 KiB body limit and Sentry/PostHog protocol.
+    let public_router = Router::new()
+        .route("/api/:project_id/envelope/", post(sentry_envelope))
+        .route("/capture", post(crate::handlers::ingest::posthog_capture))
+        .route("/capture/", post(crate::handlers::ingest::posthog_capture))
+        .route("/batch", post(crate::handlers::ingest::posthog_capture))
+        .route("/batch/", post(crate::handlers::ingest::posthog_capture))
+        .layer(axum::extract::DefaultBodyLimit::max(512 * 1024))
+        .layer(axum::middleware::from_fn(crate::middleware::auth::ingest_cors));
+
     let app = Router::new()
-        .route("/api/:project_id/envelope/", post(sentry_envelope).layer(axum::extract::DefaultBodyLimit::max(512 * 1024)))
-        .route("/capture", post(crate::handlers::ingest::posthog_capture).layer(axum::extract::DefaultBodyLimit::max(512 * 1024)))
-        .route("/capture/", post(crate::handlers::ingest::posthog_capture).layer(axum::extract::DefaultBodyLimit::max(512 * 1024)))
-        .route("/batch", post(crate::handlers::ingest::posthog_capture).layer(axum::extract::DefaultBodyLimit::max(512 * 1024)))
-        .route("/batch/", post(crate::handlers::ingest::posthog_capture).layer(axum::extract::DefaultBodyLimit::max(512 * 1024)))
         .route("/api/dashboard/stats", get(get_dashboard_stats))
         .route("/api/dashboard/query", post(crate::handlers::dashboard::execute_custom_query))
+        .route("/api/dashboard/metric", post(crate::handlers::dashboard::execute_metric_query))
+        .route("/api/dashboard/metrics/catalog", get(crate::handlers::dashboard::get_metrics_catalog))
         .route("/api/dashboards", get(crate::handlers::dashboard::list_dashboards).post(crate::handlers::dashboard::save_dashboard))
         .route("/api/dashboards/:id", delete(crate::handlers::dashboard::delete_dashboard))
         .route("/api/projects/:project_id/issues/:id/resolve", post(resolve_issue))
@@ -395,9 +404,10 @@ fn build_router(state: Arc<AppState>) -> Router {
             get(crate::handlers::api_keys::v1::v1_get_uptime_logs))
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::middleware::api_key::api_key_auth_middleware))
         .layer(axum::middleware::from_fn(crate::middleware::auth::security_headers))
+        .layer(axum::middleware::from_fn(crate::middleware::auth::v1_cors))
         .with_state(state.clone());
 
-    let app = app.merge(v1_router);
+    let app = app.merge(public_router).merge(v1_router);
 
     let app = app.route("/", get(|| async {
             let index = Asset::get("index.html").expect("index.html not found");
@@ -485,11 +495,13 @@ fn build_router(state: Arc<AppState>) -> Router {
                 })
                 .on_request(|request: &axum::http::Request<_>, span: &tracing::Span| {
                     if !span.is_none() {
+                        // Log the path only: query strings may carry Sentry keys/tokens.
+                        let path = request.uri().path();
                         tracing::debug!(
                             parent: span,
                             "started processing request: {} {}",
                             request.method(),
-                            request.uri()
+                            path
                         );
                     }
                 })

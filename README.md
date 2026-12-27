@@ -270,6 +270,59 @@ try {
 
 ---
 
+## 🔐 API Tokens (Read Only / Read & Write / Custom)
+
+Administrators can issue scoped API tokens under **Settings → API Keys** for bots, CI/CD, external applications or AI agents. A token is bound to one or more projects and never grants administrative access.
+
+- **Format:** `flpat_` followed by 64 hex characters (256-bit secret). Only a SHA-256 hash is stored; the full token is shown **once** at creation or rotation.
+- **Header:** `Authorization: Bearer flpat_…` (never send tokens in query strings).
+- **Presets:** *Read Only* (all read scopes for selected projects), *Read & Write* (read scopes + `issues:write`), *Custom* (individual scopes).
+- **Scopes:** `projects:read`, `issues:read`, `events:read`, `stats:read`, `analytics:read`, `sessions:read`, `uptime:read`, `releases:read`, `issues:write`.
+- **Policy:** optional expiry in days or explicit permanent mode, optional IPv4/IPv6/CIDR allowlist, immediate revocation/rotation, per-token rate limits and audit entries that never contain the secret.
+- **Writes:** `issues:write` allows only triage actions on issues in allowed projects via `PATCH /v1/projects/{project_id}/issues/{issue_id}` with a strict JSON body (`status`, `resolved_in_version`, `is_suppressed`). It does not allow deleting projects/databases, user management, settings changes, secret access, token management or arbitrary SQL.
+- **Legacy compatibility:** existing tokens keep their scopes; new write scopes are never granted automatically, and old `stats:read` grants remain accepted for analytics/sessions/project listing.
+
+Example:
+
+```bash
+export FORTENLOG_TOKEN="flpat_your_token_here"
+BASE="https://telemetry.example.com"
+
+# List allowed projects
+curl -H "Authorization: Bearer $FORTENLOG_TOKEN" "$BASE/v1/projects"
+
+# List issues in an allowed project
+curl -H "Authorization: Bearer $FORTENLOG_TOKEN" \
+  "$BASE/v1/projects/PROJECT_ID/issues?status=unhandled&limit=25"
+
+# Resolve an issue (requires issues:write)
+curl -X PATCH -H "Authorization: Bearer $FORTENLOG_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"status":"resolved"}' \
+  "$BASE/v1/projects/PROJECT_ID/issues/ISSUE_ID"
+```
+
+Status codes: `200` success, `204` issue updated, `400/422` invalid input, `401` missing/expired/revoked token, `403` missing scope/project/IP permission, `404` object outside the token's projects, `429` rate limit. Never store tokens in source control, logs or shell history; use a secret manager and rotate if leaked.
+
+---
+
+## 🛡️ Security & Deployment Configuration
+
+- **Sessions:** server-side absolute expiry (24 h) and idle timeout; logout, password change and account/role changes revoke sessions. Login uses Argon2id with rehashing, per-IP and per-account throttling, and uniform errors.
+- **Authorization:** deny by default for all admin routes; non-admins are restricted to explicitly allowed projects; the password-change gate blocks administrative APIs until completed.
+- **Browser security:** strict CSP (no inline scripts or `unsafe-eval`), migrated event handlers, `nosniff`, anti-clickjacking, Referrer/Permissions policies, HSTS on HTTPS, `Cache-Control: no-store` on admin/v1 JSON, `X-FortenLog-Request` CSRF header plus Origin validation.
+- **SQLite & files:** parameterized queries, whitelisted sort/filter fields, validated project IDs confined to the data directory, basename-validated backups/exports, no shell interpolation.
+- **Outbound HTTP & uptime:** HTTP(S) only, private/loopback/link-local/metadata destinations blocked by default, redirects re-validated (max 3), bounded response size/timeouts. For legitimate internal monitoring set `FORTENLOG_OUTBOUND_ALLOWED_CIDRS` explicitly.
+- **Reverse proxy IPs:** set `FORTENLOG_TRUSTED_PROXIES` to comma-separated IP/CIDR ranges of your proxy (for example your Docker bridge subnet) so forwarded client IP headers are trusted only from those peers. When unset, only the direct socket address is used.
+- **Cookie / origin settings:** `FORTENLOG_PUBLIC_ORIGIN=https://your.domain` recommends Secure cookies and Origin validation; `FORTENLOG_COOKIE_SECURE=true|false` can force local HTTP development mode. `FORTENLOG_BIND_ADDR` and `PORT` control the listen address.
+- **Admin allowlist / stealth:** optional Nginx IP/CIDR restriction for the admin panel does not affect Sentry ingestion; server-side login throttling and uniform errors prevent account enumeration.
+- **Audit retention:** `FORTENLOG_AUDIT_RETENTION_DAYS` (default 90) controls automatic pruning of old audit records. Audit logs contain masked IPs and never passwords, cookies, session secrets, full tokens or Authorization headers.
+- **Containers:** non-root runtime user, read-only root filesystem, dropped capabilities, `no-new-privileges`, writable data volume for SQLite WAL and backups, and healthchecks.
+- **Initial password:** installation scripts prompt for the admin password with hidden input. If left empty, a strong random password is generated and printed once at the end of a successful first install together with the username and panel URL. It is never logged, written to shell history/CI logs, or regenerated on updates.
+- **Upgrades:** existing databases are migrated in place (no user data removed). Sessions may require re-login after security upgrades; `flpat_` tokens and Sentry DSN ingestion remain compatible. Keep `.env` at mode `600` and never commit it.
+
+---
+
 ## 🧩 Industrial Feature Suite
 
 Despite its minimal footprint, FortenLog replaces a massive stack of observability tools:

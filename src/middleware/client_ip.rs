@@ -91,16 +91,44 @@ pub fn trusted_proxies() -> Vec<Cidr> {
 
 /// Optional IP/CIDR allowlist restricting the administrative panel.
 /// `FORTENLOG_ADMIN_ALLOWED_IPS`; empty or `*` means unrestricted.
-pub fn admin_allowed_ips() -> Vec<Cidr> {
+/// Parse `FORTENLOG_ADMIN_ALLOWED_IPS`.
+///
+/// * `None` means the setting is absent, empty, or explicitly `*` (unrestricted).
+/// * `Some(list)` means restriction is enabled. Invalid tokens are ignored, but
+///   if every token is invalid the list is empty and the caller must fail closed
+///   (deny every request) rather than silently disabling the allowlist.
+pub fn parse_admin_allowlist(raw: &str) -> Option<Vec<Cidr>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "*" {
+        return None;
+    }
+    let tokens: Vec<&str> = trimmed
+        .split(',')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if tokens.is_empty() || tokens.iter().all(|s| *s == "*") {
+        return None;
+    }
+    Some(
+        tokens
+            .into_iter()
+            .filter(|s| *s != "*")
+            .filter_map(Cidr::parse)
+            .collect(),
+    )
+}
+
+/// Returns `None` when the environment variable is unset/disabled.
+pub fn admin_allowlist_from_env() -> Option<Vec<Cidr>> {
     std::env::var("FORTENLOG_ADMIN_ALLOWED_IPS")
-        .map(|v| {
-            v.split(',')
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty() && *s != "*")
-                .filter_map(Cidr::parse)
-                .collect()
-        })
-        .unwrap_or_default()
+        .ok()
+        .and_then(|v| parse_admin_allowlist(&v))
+}
+
+/// Backwards-compatible parsing (invalid entries ignored).
+pub fn admin_allowed_ips() -> Vec<Cidr> {
+    admin_allowlist_from_env().unwrap_or_default()
 }
 
 pub fn stealth_mode_enabled() -> bool {
@@ -384,6 +412,18 @@ mod tests {
     fn masks_ipv4_and_ipv6() {
         assert_eq!(mask_ip("203.0.113.9"), "203.0.113.0");
         assert_eq!(mask_ip("2001:db8:1234:5678::1"), "2001:db8:1234::");
+    }
+
+    #[test]
+    fn admin_allowlist_parse_fails_closed_on_garbage() {
+        assert!(parse_admin_allowlist("").is_none());
+        assert!(parse_admin_allowlist("*").is_none());
+        let parsed = parse_admin_allowlist("not-an-ip, 10.0.0.0/8").unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert!(parsed[0].contains(peer("10.1.2.3")));
+        // Configured but entirely invalid => Some(empty) so callers deny all.
+        let invalid = parse_admin_allowlist("definitely-not-cidr").unwrap();
+        assert!(invalid.is_empty());
     }
 
     #[test]

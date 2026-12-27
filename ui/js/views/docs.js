@@ -668,19 +668,47 @@ export async function renderDocs(container) {
                         <div class="code-box">
                             <pre class="code-content-pre">Authorization: Bearer flpat_1234567890abcdef...</pre>
                         </div>
-                        <p>You can create API keys in the FortenLog Dashboard under <strong>Settings &gt; API Keys</strong> (requires admin privileges).</p>
-                        
+                        <p>You can create, rotate, edit and revoke API keys in the FortenLog Dashboard under <strong>Settings &gt; API Keys</strong> (requires administrator privileges). A key is bound to one or more explicitly selected projects and to a set of permissions; it never grants administrator access. Send it only in the <code>Authorization</code> header, never in a query string, and store it like a password.</p>
+
+                        <h3>Token lifecycle &amp; policy</h3>
+                        <ul>
+                            <li><strong>One-time reveal:</strong> the full <code>flpat_…</code> secret is shown once at creation or rotation. FortenLog stores only its SHA-256 hash; later views show only the safe prefix.</li>
+                            <li><strong>Expiry:</strong> set a lifetime in days or explicitly choose a permanent token (use with caution). Expired, revoked and rotated tokens are rejected immediately.</li>
+                            <li><strong>Project binding:</strong> a token can only read or change the projects selected for it; attempts to access other projects return <code>403</code> or <code>404</code> without revealing their metadata.</li>
+                            <li><strong>IP allowlist (optional):</strong> restrict use to exact IPv4/IPv6 addresses or CIDR ranges. Invalid configuration never widens access.</li>
+                            <li><strong>Rotation / revocation:</strong> rotating issues a new secret and invalidates the old secret at once; revoking disables the key permanently.</li>
+                            <li><strong>Audit:</strong> creation, updates, rotation, revocation and every issue status change through the API are recorded without storing the secret.</li>
+                        </ul>
+
+                        <h3>Scopes &amp; UI presets</h3>
+                        <p>The dashboard offers <strong>Read Only</strong> (all read scopes for the selected projects), <strong>Read &amp; Write</strong> (read scopes plus <code>issues:write</code>) and <strong>Custom</strong> (manual selection). Available scopes:</p>
+                        <table class="param-table">
+                            <thead><tr><th>Scope</th><th>Allows</th></tr></thead>
+                            <tbody>
+                                <tr><td><code>projects:read</code></td><td>List and inspect public metadata of allowed projects. Legacy <code>stats:read</code> tokens keep working.</td></tr>
+                                <tr><td><code>issues:read</code></td><td>List issues, issue details and issue events.</td></tr>
+                                <tr><td><code>events:read</code></td><td>List events and read event payloads, stack traces, breadcrumbs, tags and contexts.</td></tr>
+                                <tr><td><code>stats:read</code></td><td>Aggregated project statistics.</td></tr>
+                                <tr><td><code>analytics:read</code></td><td>Timeseries analytics and rollups. Legacy <code>stats:read</code> tokens remain accepted.</td></tr>
+                                <tr><td><code>sessions:read</code></td><td>Session and crash-rate data. Legacy <code>stats:read</code> tokens remain accepted.</td></tr>
+                                <tr><td><code>uptime:read</code></td><td>Uptime monitors and monitor logs.</td></tr>
+                                <tr><td><code>releases:read</code></td><td>Release information derived from events where available.</td></tr>
+                                <tr><td><code>issues:write</code></td><td>Only triage actions on issues in allowed projects: resolve, reopen, set a fix version, suppress/unsuppress.</td></tr>
+                            </tbody>
+                        </table>
+                        <p><code>issues:write</code> does <strong>not</strong> allow deleting projects or databases, managing users, changing server settings, reading secrets or private keys, managing API tokens, executing arbitrary SQL or any other administrative action. Existing tokens never gain new write permissions automatically.</p>
+
                         <h3>1. System &amp; Projects</h3>
                         <table class="param-table">
                             <thead><tr><th style="width:90px">Method</th><th>Endpoint</th><th>Description</th></tr></thead>
                             <tbody>
                                 <tr><td><span class="badge-method get">GET</span></td><td><code>/v1/system</code></td><td>System metadata and list of accessible projects.</td></tr>
-                                <tr><td><span class="badge-method get">GET</span></td><td><code>/v1/projects</code></td><td>List all projects accessible by this key (needs <code>stats:read</code>).</td></tr>
+                                <tr><td><span class="badge-method get">GET</span></td><td><code>/v1/projects</code></td><td>List projects accessible by this key (needs <code>projects:read</code>; legacy <code>stats:read</code> accepted).</td></tr>
                             </tbody>
                         </table>
 
                         <h3>2. Issues</h3>
-                        <p>GET requires <code>issues:read</code>. To resolve or reopen an issue, grant <code>issues:write</code> separately and send <code>PATCH /v1/projects/:project_id/issues/:issue_id</code> with JSON <code>{"status":"resolved"}</code> or <code>{"status":"unhandled"}</code>. Success: 204 No Content.</p>
+                        <p>GET requires <code>issues:read</code>. Writes require <code>issues:write</code> separately and use <code>PATCH /v1/projects/:project_id/issues/:issue_id</code> with a strict JSON body; unknown fields and unsupported values are rejected. Supported bodies: <code>{"status":"resolved"}</code>, <code>{"status":"unhandled"}</code>, <code>{"resolved_in_version":"1.2.3"}</code>, <code>{"is_suppressed":true}</code> or <code>{"is_suppressed":false}</code> (at least one field; <code>null</code> clears the fix version). Success: 204 No Content.</p>
                         <table class="param-table">
                             <thead><tr><th style="width:90px">Method</th><th>Endpoint</th><th>Description</th></tr></thead>
                             <tbody>
@@ -701,13 +729,55 @@ export async function renderDocs(container) {
                         </table>
 
                         <h3>4. Analytics &amp; Stats</h3>
-                        <p>Requires the <code>stats:read</code> scope.</p>
+                        <p><code>/stats</code> requires <code>stats:read</code>; <code>/analytics</code> accepts <code>analytics:read</code> (or legacy <code>stats:read</code>); <code>/sessions</code> accepts <code>sessions:read</code> (or legacy <code>stats:read</code>). Pagination uses <code>limit</code> (1–500, default 50) and <code>offset</code>; responses are server-capped.</p>
                         <table class="param-table">
                             <thead><tr><th style="width:90px">Method</th><th>Endpoint</th><th>Description</th></tr></thead>
                             <tbody>
                                 <tr><td><span class="badge-method get">GET</span></td><td><code>/v1/projects/:project_id/stats</code></td><td>Aggregated statistics for the project (OS, browsers, top issues).</td></tr>
-                                <tr><td><span class="badge-method get">GET</span></td><td><code>/v1/projects/:project_id/analytics</code></td><td>Timeseries data and custom analytics. Params: <code>since</code>, <code>until</code>, <code>granularity</code>.</td></tr>
+                                <tr><td><span class="badge-method get">GET</span></td><td><code>/v1/projects/:project_id/analytics</code></td><td>Timeseries data and custom analytics. Params: <code>since</code>, <code>until</code>, <code>granularity</code> (<code>day</code>, <code>week</code>, <code>month</code>).</td></tr>
                                 <tr><td><span class="badge-method get">GET</span></td><td><code>/v1/projects/:project_id/sessions</code></td><td>List session and crash rate data.</td></tr>
+                                <tr><td><span class="badge-method get">GET</span></td><td><code>/v1/projects/:project_id/releases</code></td><td>Release versions observed in event data (needs <code>releases:read</code>).</td></tr>
+                            </tbody>
+                        </table>
+
+                        <h3>Examples (curl)</h3>
+                        <p>Always keep the token in a variable or a local secret store so it does not land in shell history or CI logs.</p>
+                        <div class="code-box">
+                            <pre class="code-content-pre"># Export the token from your secret manager instead of typing it inline
+export FORTENLOG_TOKEN="flpat_…"
+BASE="https://telemetry.example.com"
+
+# List accessible projects
+curl -H "Authorization: Bearer $FORTENLOG_TOKEN" "$BASE/v1/projects"
+
+# List issues with filters and pagination
+curl -H "Authorization: Bearer $FORTENLOG_TOKEN" \
+  "$BASE/v1/projects/PROJECT_ID/issues?status=unhandled&q=timeout&limit=25&offset=0"
+
+# Resolve an issue (requires issues:write)
+curl -X PATCH -H "Authorization: Bearer $FORTENLOG_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"status":"resolved"}' \
+  "$BASE/v1/projects/PROJECT_ID/issues/ISSUE_ID"
+
+# Reopen it again
+curl -X PATCH -H "Authorization: Bearer $FORTENLOG_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"status":"unhandled"}' \
+  "$BASE/v1/projects/PROJECT_ID/issues/ISSUE_ID"</pre>
+                        </div>
+
+                        <h3>HTTP status codes</h3>
+                        <table class="param-table">
+                            <thead><tr><th>Status</th><th>Meaning</th></tr></thead>
+                            <tbody>
+                                <tr><td><code>200</code></td><td>Successful read or metadata operation.</td></tr>
+                                <tr><td><code>204</code></td><td>Issue triage update applied.</td></tr>
+                                <tr><td><code>400</code> / <code>422</code></td><td>Malformed request or invalid/unknown field value.</td></tr>
+                                <tr><td><code>401</code></td><td>Missing, malformed, expired or revoked API token.</td></tr>
+                                <tr><td><code>403</code></td><td>Token lacks the required scope or cannot access the project/IP.</td></tr>
+                                <tr><td><code>404</code></td><td>Project or object not found within the token's allowed projects.</td></tr>
+                                <tr><td><code>429</code></td><td>Per-token rate limit exceeded; retry later.</td></tr>
                             </tbody>
                         </table>
 

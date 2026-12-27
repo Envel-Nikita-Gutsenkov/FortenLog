@@ -56,6 +56,11 @@ pub async fn update_password(
 
         // Revoke all sessions (the DB trigger also does this on password_hash change).
         let _ = crate::handlers::auth::login::revoke_user_sessions(&conn, &username, None);
+        // Single-use bootstrap password file: remove once the account is secured.
+        let bootstrap_user = std::env::var("FORTENLOG_ADMIN_USER").unwrap_or_else(|_| "admin".into());
+        if username == bootstrap_user {
+            let _ = std::fs::remove_file("./data/.initial_admin_password");
+        }
         write_audit(&db, &username, "PASSWORD_CHANGE", "user changed password; all sessions revoked");
 
         Ok(StatusCode::OK)

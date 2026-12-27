@@ -11,7 +11,7 @@ export const store = {
     projects: [],
     auditLogs: [],
     users: [
-        { id: '1', name: 'Admin', role: 'owner', email: 'admin@fortenlog.io' }
+        { id: '1', name: 'Admin', role: 'owner', email: 'admin@example.com' }
     ],
     currentUser: null,
     currentProjectId: 'all',

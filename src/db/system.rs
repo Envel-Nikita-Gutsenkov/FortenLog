@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 
 impl DbManager {
     pub(crate) fn init_system_db(pool: &Pool<SqliteConnectionManager>) -> anyhow::Result<()> {
-        let mut conn = pool.get()?;
+        let conn = pool.get()?;
         conn.execute_batch(include_str!("sqlite_system.sql"))?;
 
 

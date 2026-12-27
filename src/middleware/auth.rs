@@ -31,12 +31,11 @@ pub fn session_idle_timeout_secs() -> i64 {
 
 pub async fn security_headers(req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
-    let is_https = req
-        .headers()
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.split(',').next().map(|p| p.trim().eq_ignore_ascii_case("https")).unwrap_or(false))
-        .unwrap_or(false)
+    let peer_ip = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ci| ci.0.ip());
+    let is_https = client_ip::request_is_https(req.headers(), peer_ip)
         || std::env::var("FORTENLOG_COOKIE_SECURE")
             .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
             .unwrap_or(false)
@@ -81,12 +80,12 @@ pub async fn security_headers(req: Request, next: Next) -> Response {
         "Content-Security-Policy",
         "default-src 'self'; \
          script-src 'self'; \
-         style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; \
-         font-src 'self' https://fonts.gstatic.com data:; \
+         style-src 'self' 'unsafe-inline'; \
+         font-src 'self'; \
          img-src 'self' data:; \
          connect-src 'self'; \
          object-src 'none'; \
-         base-uri 'self'; \
+         base-uri 'none'; \
          form-action 'self'; \
          frame-ancestors 'none';"
             .parse()
@@ -129,6 +128,29 @@ fn is_public_path(path: &str) -> bool {
         || path == "/batch/"
 }
 
+/// Resolve the effective admin allowlist. `None` = unrestricted; `Some(empty)`
+/// = configured but invalid, which must deny all requests.
+fn resolve_admin_allowlist(config: &AuthConfig) -> Option<Vec<client_ip::Cidr>> {
+    if let Some(from_env) = client_ip::admin_allowlist_from_env() {
+        return Some(from_env);
+    }
+    let raw: Vec<&str> = config
+        .allowed_ips
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if raw.is_empty() || raw.iter().any(|s| *s == "*") {
+        return None;
+    }
+    Some(
+        raw.into_iter()
+            .filter(|s| *s != "*")
+            .filter_map(client_ip::Cidr::parse)
+            .collect(),
+    )
+}
+
 fn is_public_ingest(path: &str) -> bool {
     (path.starts_with("/api/") && path.ends_with("/envelope/"))
         || path == "/capture"
@@ -167,6 +189,63 @@ fn origin_is_allowed(headers: &axum::http::HeaderMap) -> bool {
     false
 }
 
+/// CORS policy for public Sentry/PostHog ingestion: permissive origin (SDKs
+/// run in browsers) but no credentials. Does not affect authentication and
+/// preserves the existing ingestion protocol.
+pub async fn ingest_cors(req: Request, next: Next) -> Response {
+    use axum::response::IntoResponse;
+    let is_preflight = req.method() == axum::http::Method::OPTIONS;
+    if is_preflight {
+        let mut res = StatusCode::NO_CONTENT.into_response();
+        let h = res.headers_mut();
+        h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".parse().unwrap());
+        h.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            "POST, OPTIONS".parse().unwrap(),
+        );
+        h.insert(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            "content-type, x-sentry-auth, sentry-trace, baggage, authorization"
+                .parse()
+                .unwrap(),
+        );
+        h.insert(header::ACCESS_CONTROL_MAX_AGE, "600".parse().unwrap());
+        return res;
+    }
+    let mut response = next.run(req).await;
+    response
+        .headers_mut()
+        .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".parse().unwrap());
+    response
+}
+
+/// CORS policy for REST API v1: Bearer-token authenticated browser clients are
+/// allowed from any origin, but credentials/cookies are never permitted.
+pub async fn v1_cors(req: Request, next: Next) -> Response {
+    use axum::response::IntoResponse;
+    let is_preflight = req.method() == axum::http::Method::OPTIONS;
+    if is_preflight {
+        let mut res = StatusCode::NO_CONTENT.into_response();
+        let h = res.headers_mut();
+        h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".parse().unwrap());
+        h.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            "GET, POST, PATCH, OPTIONS".parse().unwrap(),
+        );
+        h.insert(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            "authorization, content-type".parse().unwrap(),
+        );
+        h.insert(header::ACCESS_CONTROL_MAX_AGE, "600".parse().unwrap());
+        return res;
+    }
+    let mut response = next.run(req).await;
+    response
+        .headers_mut()
+        .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".parse().unwrap());
+    response
+}
+
 pub async fn auth_middleware(
     State(state): State<Arc<AppState>>,
     mut req: Request,
@@ -181,28 +260,21 @@ pub async fn auth_middleware(
         .map(|ci| ci.0.ip());
     let client_ip = client_ip::client_ip_from_parts(&headers, socket_ip);
 
-    // Public health endpoint and public ingestion paths bypass admin auth entirely.
-    if is_public_path(&path) {
-        return Ok(next.run(req).await);
-    }
-
     // Optional administrative panel IP/CIDR allowlist (never affects ingestion).
-    let env_allow = client_ip::admin_allowed_ips();
-    let fallback_allow: Vec<client_ip::Cidr> = state
-        .auth_config
-        .allowed_ips
-        .iter()
-        .filter(|v| v.as_str() != "*")
-        .filter_map(|v| client_ip::Cidr::parse(v))
-        .collect();
-    let admin_allow = if env_allow.is_empty() { fallback_allow } else { env_allow };
-    if !admin_allow.is_empty() && !client_ip::ip_in_cidrs(client_ip, &admin_allow) {
-        return Err(StatusCode::NOT_FOUND);
+    // If the setting is configured but malformed, fail closed and deny access.
+    if !is_public_ingest(&path) && path != "/api/system/health" {
+        if let Some(admin_allow) = resolve_admin_allowlist(&state.auth_config) {
+            if admin_allow.is_empty() || !client_ip::ip_in_cidrs(client_ip, &admin_allow) {
+                return Err(StatusCode::NOT_FOUND);
+            }
+        }
     }
 
-    // CSRF protection for all state-changing operations: custom header plus
+    // CSRF protection for state-changing operations: custom header plus
     // Origin validation for browser requests. Public ingest endpoints are exempt
-    // because Sentry/PostHog SDKs cannot set custom headers.
+    // because Sentry/PostHog SDKs cannot set custom headers (and never send cookies).
+    // Login endpoints are still subject to Origin validation when a browser
+    // supplies an Origin header, which prevents login CSRF.
     if method != axum::http::Method::GET
         && method != axum::http::Method::HEAD
         && method != axum::http::Method::OPTIONS
@@ -214,9 +286,14 @@ pub async fn auth_middleware(
         if !login_endpoint && headers.get("X-FortenLog-Request").is_none() {
             return Err(StatusCode::FORBIDDEN);
         }
-        if !login_endpoint && !origin_is_allowed(&headers) {
+        if !origin_is_allowed(&headers) {
             return Err(StatusCode::FORBIDDEN);
         }
+    }
+
+    // Public health endpoint and public ingestion paths bypass admin auth entirely.
+    if is_public_path(&path) {
+        return Ok(next.run(req).await);
     }
 
     // Session auth: prefer cookie, fall back to Bearer session secret.
@@ -333,6 +410,25 @@ pub async fn auth_middleware(
             {
                 tracing::warn!("Blocked request to '{}' - password change required.", path);
                 return Err(StatusCode::FORBIDDEN);
+            }
+
+            // General per-user admin API rate limit (atomic fixed window).
+            let now = std::time::Instant::now();
+            let admin_count = {
+                let mut entry = state
+                    .login_rate_limits
+                    .entry(format!("admin:{}", username))
+                    .or_insert((0, now));
+                if entry.1.elapsed().as_secs() > 60 {
+                    *entry = (1, now);
+                } else {
+                    entry.0 = entry.0.saturating_add(1);
+                }
+                entry.0
+            };
+            if admin_count > 600 {
+                tracing::warn!("Admin API rate limit exceeded for user '{}'", username);
+                return Err(StatusCode::TOO_MANY_REQUESTS);
             }
 
             req.extensions_mut().insert(Claims {

@@ -29,6 +29,7 @@ fn make_state(db_manager: Arc<DbManager>) -> Arc<AppState> {
         session_tx,
         stack_cache: moka::sync::Cache::builder().max_capacity(1000).build(),
         ip_rate_limit: moka::future::Cache::builder().build(),
+        login_rate_limits: Arc::new(dashmap::DashMap::new()),
         ingest_rate_limit_10m: moka::future::Cache::builder().build(),
         ingest_rate_limit_day: moka::future::Cache::builder().build(),
         issue_rpm_cache: moka::future::Cache::builder().build(),
@@ -93,7 +94,7 @@ fn make_v1_app(state: Arc<AppState>) -> axum::Router {
         .route("/v1/system", get(v1_system_info))
         .route("/v1/projects", get(v1_list_projects))
         .route("/v1/projects/:project_id/issues", get(v1_list_issues))
-        .route("/v1/projects/:project_id/issues/:issue_id", get(v1_get_issue))
+        .route("/v1/projects/:project_id/issues/:issue_id", get(v1_get_issue).patch(v1_update_issue_status))
         .route("/v1/projects/:project_id/issues/:issue_id/events", get(v1_get_issue_events))
         .route("/v1/projects/:project_id/events", get(v1_list_events))
         .route("/v1/projects/:project_id/stats", get(v1_get_stats))
@@ -903,5 +904,184 @@ async fn test_project_id_path_traversal_rejected() {
 
     // Should be 404 (no such project) or 400 — NOT a file read
     assert_ne!(response.status(), StatusCode::OK, "path traversal must not succeed");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// ─── Write API and token lifecycle regression tests ──────────────────────────
+
+fn insert_test_issue(db: &Arc<DbManager>, id: &str) {
+    let pool = db.get_project_pool(PROJECT_ID).unwrap();
+    let conn = pool.get().unwrap();
+    conn.execute(
+        "INSERT INTO issues (id, title, status) VALUES (?1, 'Synthetic issue', 'unhandled')",
+        [id],
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn read_only_token_cannot_patch_issue() {
+    let dir = "./test_apikey_ro_patch";
+    let (raw_key, db) = setup_db(dir, &["issues:read"], &[PROJECT_ID], None, None, false);
+    insert_test_issue(&db, "issue-1");
+    let app = make_v1_app(make_state(db));
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/v1/projects/{PROJECT_ID}/issues/issue-1"))
+                .header("Authorization", format!("Bearer {raw_key}"))
+                .header("Content-Type", "application/json")
+                .extension(ConnectInfo(addr()))
+                .body(Body::from(r#"{"status":"resolved"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn write_scope_patches_only_allowed_fields_and_status() {
+    let dir = "./test_apikey_rw_patch";
+    let (raw_key, db) = setup_db(
+        dir,
+        &["issues:read", "issues:write"],
+        &[PROJECT_ID],
+        None,
+        None,
+        false,
+    );
+    insert_test_issue(&db, "issue-1");
+    let conn = db.get_system_conn().unwrap();
+    let state = make_state(db.clone());
+    let app = make_v1_app(state);
+
+    // Valid write: resolve issue with fix version + suppression
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/v1/projects/{PROJECT_ID}/issues/issue-1"))
+                .header("Authorization", format!("Bearer {raw_key}"))
+                .header("Content-Type", "application/json")
+                .extension(ConnectInfo(addr()))
+                .body(Body::from(
+                    r#"{"status":"resolved","resolved_in_version":"1.2.3","is_suppressed":true}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let pool = db.get_project_pool(PROJECT_ID).unwrap();
+    let pconn = pool.get().unwrap();
+    let row: (String, String, i64) = pconn
+        .query_row(
+            "SELECT status, resolved_in_version, is_suppressed FROM issues WHERE id='issue-1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(row, ("resolved".to_string(), "1.2.3".to_string(), 1));
+
+    // Audit entry exists with token id, no raw token secret
+    let audit_details: String = conn
+        .query_row(
+            "SELECT details FROM audit_logs WHERE action='API_UPDATE_ISSUE' ORDER BY timestamp DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(audit_details.contains("issue-1"));
+    assert!(!audit_details.contains(&raw_key));
+
+    // Unknown field rejected
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/v1/projects/{PROJECT_ID}/issues/issue-1"))
+                .header("Authorization", format!("Bearer {raw_key}"))
+                .header("Content-Type", "application/json")
+                .extension(ConnectInfo(addr()))
+                .body(Body::from(r#"{"title":"injected"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Invalid status rejected
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/v1/projects/{PROJECT_ID}/issues/issue-1"))
+                .header("Authorization", format!("Bearer {raw_key}"))
+                .header("Content-Type", "application/json")
+                .extension(ConnectInfo(addr()))
+                .body(Body::from(r#"{"status":"deleted"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Revocation takes effect immediately
+    conn.execute("UPDATE api_keys SET is_revoked=1 WHERE id='key-1'", [])
+        .unwrap();
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/v1/projects/{PROJECT_ID}/issues"))
+                .header("Authorization", format!("Bearer {raw_key}"))
+                .extension(ConnectInfo(addr()))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn ipv6_allowlist_is_enforced() {
+    let dir = "./test_apikey_ipv6";
+    let (raw_key, db) = setup_db(
+        dir,
+        &["issues:read"],
+        &[PROJECT_ID],
+        Some(&["2001:db8::/32"]),
+        None,
+        false,
+    );
+    let app = make_v1_app(make_state(db));
+    let allowed: SocketAddr = "[2001:db8::1]:1234".parse().unwrap();
+    let denied: SocketAddr = "[2001:db9::1]:1234".parse().unwrap();
+    let req = |addr: SocketAddr| {
+        Request::builder()
+            .method("GET")
+            .uri(format!("/v1/projects/{PROJECT_ID}/issues"))
+            .header("Authorization", format!("Bearer {raw_key}"))
+            .extension(ConnectInfo(addr))
+            .body(Body::empty())
+            .unwrap()
+    };
+    assert_eq!(
+        app.clone().oneshot(req(allowed)).await.unwrap().status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.oneshot(req(denied)).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
     let _ = std::fs::remove_dir_all(dir);
 }

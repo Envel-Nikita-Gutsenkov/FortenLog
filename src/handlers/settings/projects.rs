@@ -114,7 +114,7 @@ pub async fn create_project(
 
         let target_id = match provided_id {
             Some(explicit_id) => {
-                if (!crate::db::is_valid_project_id(&explicit_id)) {
+                if !crate::db::is_valid_project_id(&explicit_id) {
                     return Err(StatusCode::BAD_REQUEST);
                 }
                 // The user explicitly entered an ID. Check if it already exists to return CONFLICT.
@@ -211,7 +211,7 @@ pub async fn update_project(
     if !claims.is_admin {
         return StatusCode::FORBIDDEN;
     }
-    if (!crate::db::is_valid_project_id(&id)) {
+    if !crate::db::is_valid_project_id(&id) {
         return StatusCode::BAD_REQUEST;
     }
     let actor = claims.sub.clone();
@@ -267,7 +267,7 @@ pub async fn delete_project(
     if !claims.is_admin {
         return StatusCode::FORBIDDEN;
     }
-    if (!crate::db::is_valid_project_id(&id)) {
+    if !crate::db::is_valid_project_id(&id) {
         return StatusCode::BAD_REQUEST;
     }
     let actor = claims.sub.clone();

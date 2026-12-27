@@ -9,7 +9,7 @@ export async function renderSettings(container) {
         alert_channel_webhook: "false",
         smtp_server: "smtp.fortenlog.io",
         smtp_port: "587",
-        smtp_recipient: "admin@fortenlog.io",
+        smtp_recipient: "admin@example.com",
         slack_webhook_url: "",
         webhook_endpoint_url: ""
     };
@@ -394,7 +394,7 @@ window.configureChannel = async (channel) => {
     let settings = {
         smtp_server: "smtp.fortenlog.io",
         smtp_port: "587",
-        smtp_recipient: "admin@fortenlog.io",
+        smtp_recipient: "admin@example.com",
         slack_webhook_url: "",
         webhook_endpoint_url: ""
     };

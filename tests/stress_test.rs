@@ -46,6 +46,7 @@ async fn test_comprehensive_stress_and_lifecycle() {
         session_tx,
         stack_cache,
         ip_rate_limit,
+        login_rate_limits: Arc::new(dashmap::DashMap::new()),
         ingest_rate_limit_10m,
         ingest_rate_limit_day,
         issue_rpm_cache: issue_rpm_cache.clone(),

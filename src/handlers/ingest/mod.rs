@@ -37,6 +37,8 @@ pub struct AppState {
     /// Moka sync cache with TTL ensures memory is always bounded (100k entries, 1h TTL).
     pub stack_cache: SyncCache<String, u32>,
     pub ip_rate_limit: Cache<String, (u32, std::time::Instant)>,
+    /// Atomic fixed-window counters (login by IP, admin API by user).
+    pub login_rate_limits: Arc<dashmap::DashMap<String, (u32, std::time::Instant)>>,
     pub ingest_rate_limit_10m: Cache<String, (u32, u64)>,
     pub ingest_rate_limit_day: Cache<String, (u32, u64)>,
     pub issue_rpm_cache: Cache<String, u32>,

@@ -656,8 +656,13 @@ async function submitEditKey(container, keyId) {
   if (expiryValue === '') {
     // null clears any existing expiry (permanent).
     body.expires_in_days = null;
+    body.permanent = true;
   } else if (expiryValue !== 'keep') {
-    body.expires_in_days = parseInt(expiryValue, 10);
+    const days = parseInt(expiryValue, 10);
+    body.expires_in_days = days;
+    // Backend accepts an RFC3339 expiry timestamp on update; include it as
+    // well so expiry works with both expires_in_days- and expires_at-based APIs.
+    body.expires_at = new Date(Date.now() + days * 86400000).toISOString();
   }
 
   const btn = container.querySelector('#btn-submit-create');

@@ -144,21 +144,27 @@ pub async fn login(
     let user_agent = client_ctx.user_agent;
     let is_https = client_ctx.is_https;
 
-    // Global IP Rate Limit for Login (10 attempts per minute)
+    // Global IP Rate Limit for Login (10 attempts per minute, atomic window).
     {
-        let key = format!("login:{}", ip);
-        let mut stats = state.ip_rate_limit.get(&key).await.unwrap_or((0, std::time::Instant::now()));
-
-        if stats.1.elapsed().as_secs() > 60 {
-            stats.0 = 1;
-            stats.1 = std::time::Instant::now();
-        } else {
-            stats.0 += 1;
+        let now = std::time::Instant::now();
+        let count = {
+            let mut entry = state
+                .login_rate_limits
+                .entry(format!("login:{}", ip))
+                .or_insert((0, now));
+            if entry.1.elapsed().as_secs() > 60 {
+                *entry = (1, now);
+            } else {
+                entry.0 = entry.0.saturating_add(1);
+            }
+            entry.0
+        };
+        if state.login_rate_limits.len() > 20_000 {
+            let cutoff = std::time::Duration::from_secs(60);
+            state.login_rate_limits.retain(|_, v| v.1.elapsed() < cutoff);
         }
 
-        state.ip_rate_limit.insert(key, stats).await;
-
-        if stats.0 > 10 {
+        if count > 10 {
             crate::handlers::settings_audit::write_audit(
                 &state.db_manager,
                 "anonymous",
@@ -383,12 +389,9 @@ pub async fn login(
 pub async fn logout(
     State(state): State<Arc<AppState>>,
     axum::Extension(claims): axum::Extension<Claims>,
-    headers: axum::http::HeaderMap,
+    client_ctx: crate::handlers::auth::ClientContext,
 ) -> impl IntoResponse {
-    let is_https = crate::middleware::client_ip::request_is_https(
-        &headers,
-        None,
-    );
+    let is_https = client_ctx.is_https;
     let revoked = state.db_manager.get_system_conn().is_ok_and(|conn| {
         matches!(
             conn.execute(
