@@ -23,6 +23,10 @@ function getChatState(chatId) {
             loaded: false,
             loading: false,
             sending: false,
+            sendingStartedAt: 0,
+            sendBaseline: null,
+            pollTimer: null,
+            scrollToBottom: false,
             error: '',
             draft: '',
             issueId: '',
@@ -249,29 +253,160 @@ function proposalCardHtml(p) {
         </div>`;
 }
 
+const TOOL_LABELS = {
+    list_projects: 'Listing accessible projects',
+    project_overview: 'Reading project overview',
+    list_issues: 'Searching issues',
+    get_issue: 'Inspecting issue details',
+    list_dashboards: 'Listing dashboards',
+    get_dashboard: 'Reading dashboard',
+    run_metric: 'Running metric query',
+    propose_dashboards: 'Preparing dashboard proposal',
+    github_tree: 'Exploring repository tree',
+    github_read_file: 'Reading source file',
+    github_search: 'Searching repository code',
+};
+
+function toolLabel(name) {
+    if (!name) return 'Running tool';
+    return TOOL_LABELS[name] || name.replace(/_/g, ' ');
+}
+
+function formatToolArgs(args) {
+    if (!args || typeof args !== 'object') return '';
+    const entries = Object.entries(args).filter(([, v]) => v !== undefined && v !== null && v !== '');
+    if (entries.length === 0) return '';
+    const compact = entries.map(([k, v]) => {
+        let val;
+        if (typeof v === 'string') val = v;
+        else {
+            try { val = JSON.stringify(v); } catch (_) { val = String(v); }
+        }
+        if (val.length > 90) val = val.slice(0, 90) + '…';
+        return `${k}: ${val}`;
+    }).join(' · ');
+    return compact.length > 220 ? compact.slice(0, 220) + '…' : compact;
+}
+
+function stepStatusOfContent(content) {
+    const raw = String(content || '').trim();
+    if (!raw) return 'done';
+    try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.error) return 'error';
+    } catch (_) {
+        if (/^error[:\s]/i.test(raw)) return 'error';
+    }
+    return 'done';
+}
+
+function stepIcon(status) {
+    if (status === 'done') return '✓';
+    if (status === 'error') return '!';
+    return '…';
+}
+
+function stepsGroupHtml(steps, open) {
+    if (!steps || steps.length === 0) return '';
+    const label = steps.length === 1 ? '1 step' : `${steps.length} steps`;
+    const rows = steps.map(s => {
+        const status = s.status || 'done';
+        const argsText = formatToolArgs(s.args || s.arguments);
+        return `<div class="ai-agent-step ai-agent-step-${escapeAttr(status)}">
+            <span class="ai-agent-step-icon">${stepIcon(status)}</span>
+            <div class="ai-agent-step-main">
+                <div class="ai-agent-step-name">${escapeHtml(toolLabel(s.name))}</div>
+                ${argsText ? `<div class="ai-agent-step-args">${escapeHtml(argsText)}</div>` : ''}
+            </div>
+        </div>`;
+    }).join('');
+    return `<div class="ai-agent-steps-wrap">
+        <details class="ai-agent-steps"${open ? ' open' : ''}>
+            <summary><span class="ai-agent-steps-dot"></span>Agent activity <span class="ai-agent-steps-count">${label}</span></summary>
+            <div class="ai-agent-steps-list">${rows}</div>
+        </details>
+    </div>`;
+}
+
+function buildTimeline(messages) {
+    const timeline = [];
+    let stepGroup = null;
+    const pending = new Map();
+    const flushPending = () => {
+        if (pending.size === 0) return;
+        if (!stepGroup) { stepGroup = { type: 'steps', steps: [] }; timeline.push(stepGroup); }
+        for (const [, call] of pending) {
+            stepGroup.steps.push({ name: call.name, args: call.arguments, status: 'pending' });
+        }
+        pending.clear();
+    };
+
+    for (const m of messages || []) {
+        if (m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0) {
+            if (String(m.content || '').trim()) {
+                flushPending();
+                stepGroup = null;
+                timeline.push({ type: 'assistant', m });
+            } else {
+                stepGroup = null;
+            }
+            for (const call of m.tool_calls) {
+                const id = call.id || `${m.id || 'call'}-${pending.size}`;
+                pending.set(id, { name: call.name, arguments: call.arguments });
+            }
+            continue;
+        }
+        if (m.role === 'tool') {
+            const call = pending.get(m.tool_call_id);
+            if (call) pending.delete(m.tool_call_id);
+            if (!stepGroup) {
+                stepGroup = { type: 'steps', steps: [] };
+                timeline.push(stepGroup);
+            }
+            stepGroup.steps.push({
+                name: m.name || (call && call.name) || 'tool',
+                args: call && call.arguments,
+                status: stepStatusOfContent(m.content),
+            });
+            continue;
+        }
+        if (m.role === 'user') {
+            flushPending();
+            stepGroup = null;
+            timeline.push({ type: 'user', m });
+        } else if (m.role === 'assistant') {
+            flushPending();
+            stepGroup = null;
+            if (String(m.content || '').trim()) timeline.push({ type: 'assistant', m });
+        }
+    }
+    flushPending();
+    return timeline;
+}
+
 function messagesHtml(chatId) {
     const st = getChatState(chatId);
     const chat = findChat(chatId);
     const rows = [];
-    const visible = (st.messages || []).filter(m => {
-        if (m.role === 'tool') return false;
-        if (m.role !== 'user' && m.role !== 'assistant') return false;
-        if (m.role === 'assistant' && !String(m.content || '').trim()) return false;
-        return true;
-    });
+    const timeline = buildTimeline(st.messages || []);
+    const visible = timeline.filter(item => item.type === 'user' || item.type === 'assistant' || item.type === 'steps');
 
     if (visible.length === 0 && !st.loading && !st.sending) {
         rows.push(`
             <div class="ai-welcome">
                 <div class="ai-welcome-title">AI Assistant</div>
-                <div class="ai-welcome-text">Ask about issues and events in <strong>${escapeHtml(chat ? projectName(chat.project_id) : 'this project')}</strong>, how to use FortenLog, or ask me to create and edit custom dashboards. Dashboard changes are proposed first — you Accept or Reject them, and accepted changes can be reverted for a limited time.</div>
+                <div class="ai-welcome-text">Ask about issues and events in <strong>${escapeHtml(chat ? projectName(chat.project_id) : 'this project')}</strong>, how to use FortenLog, or ask me to work through a task and create or edit custom dashboards. I can inspect issues, run metric queries, check linked GitHub code and prepare dashboard changes step by step. Dashboard changes are proposed first — you Accept or Reject them, and accepted changes can be reverted for a limited time.</div>
             </div>`);
     }
 
-    for (const m of visible) {
-        if (m.role === 'user') {
-            rows.push(`<div class="ai-msg ai-msg-user"><div class="ai-bubble">${escapeHtml(m.content)}</div><div class="ai-msg-time">${escapeHtml(fmtTime(m.created_at))}</div></div>`);
+    for (const item of visible) {
+        if (item.type === 'steps') {
+            rows.push(stepsGroupHtml(item.steps, Boolean(st.sending)));
+        } else if (item.type === 'user') {
+            const m = item.m;
+            rows.push(`<div class="ai-msg ai-msg-user${m.pending ? ' ai-msg-pending' : ''}"><div class="ai-bubble">${escapeHtml(m.content)}</div><div class="ai-msg-time">${m.pending ? 'Sending…' : escapeHtml(fmtTime(m.created_at))}</div></div>`);
         } else {
+            const m = item.m;
             const meta = [];
             if (m.tokens_in || m.tokens_out) {
                 meta.push(`${fmtNumber(m.tokens_in)} in / ${fmtNumber(m.tokens_out)} out`);
@@ -289,7 +424,8 @@ function messagesHtml(chatId) {
         rows.push(`<div class="ai-thinking"><div class="spinner spinner-sm"></div> Loading chat…</div>`);
     }
     if (st.sending) {
-        rows.push(`<div class="ai-thinking"><div class="spinner spinner-sm"></div> Thinking…</div>`);
+        const elapsed = st.sendingStartedAt ? Math.max(0, Math.round((Date.now() - st.sendingStartedAt) / 1000)) : 0;
+        rows.push(`<div class="ai-thinking ai-thinking-live"><div class="spinner spinner-sm"></div> <span>Agent is working through the steps${elapsed ? ` · ${elapsed}s` : ''}…</span></div>`);
     }
     if (st.error) {
         rows.push(`<div class="ai-error">${escapeHtml(st.error)}</div>`);
@@ -306,16 +442,37 @@ function messagesHtml(chatId) {
     return rows.join('');
 }
 
+function updateSuggestionsVisibility(chatId) {
+    const root = session.root;
+    if (!root) return;
+    const suggestions = root.querySelector('#ai-suggestions');
+    if (!suggestions) return;
+    const st = chatId ? getChatState(chatId) : null;
+    const hasMessages = Boolean(st && (st.messages || []).some(m =>
+        m.role === 'user' || (m.role === 'assistant' && String(m.content || '').trim())
+    ));
+    suggestions.style.display = hasMessages && !st?.sending ? 'none' : '';
+}
+
 function renderChatPane() {
     const root = session.root;
     if (!root) return;
     const messagesEl = root.querySelector('#ai-messages');
+    const chatId = session.activeChatId;
+    const st = chatId ? getChatState(chatId) : null;
     if (messagesEl) {
-        const chatId = session.activeChatId;
+        const nearBottom = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 120;
+        const prevTop = messagesEl.scrollTop;
+        const forceBottom = Boolean(st && st.scrollToBottom);
         messagesEl.innerHTML = chatId ? messagesHtml(chatId) : '';
-        messagesEl.scrollTop = messagesEl.scrollHeight;
+        if (st) st.scrollToBottom = false;
+        if (forceBottom || nearBottom) {
+            messagesEl.scrollTop = messagesEl.scrollHeight;
+        } else {
+            messagesEl.scrollTop = prevTop;
+        }
     }
-    const chatListItem = root.querySelector('.ai-chat-item.active');
+    updateSuggestionsVisibility(chatId);
     updateComposerState();
 }
 
@@ -330,6 +487,7 @@ function updateComposerState() {
     const chat = chatId ? findChat(chatId) : null;
     if (input && document.activeElement !== input) {
         input.value = st ? (st.draft || '') : '';
+        autoResizeTextarea(input);
     }
     if (issueInput && document.activeElement !== issueInput) {
         issueInput.value = st ? (st.issueId || '') : '';
@@ -343,9 +501,17 @@ function updateComposerState() {
             : (chat ? 'Ask a question, analyze issues, or build a dashboard…' : 'Create a new chat first…');
     }
     if (btn) {
-        btn.disabled = !canSend || (st && st.sending);
-        btn.textContent = st && st.sending ? 'Sending…' : 'Send';
+        btn.disabled = !canSend || Boolean(st && st.sending);
+        btn.textContent = st && st.sending ? 'Working…' : 'Send';
     }
+    const headActions = root.querySelector('#ai-chat-head-actions');
+    if (headActions) headActions.style.display = chat ? '' : 'none';
+}
+
+function autoResizeTextarea(el) {
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight || 48, 200)}px`;
 }
 
 function renderAll() {
@@ -370,8 +536,8 @@ function renderAll() {
     if (issueWrap) issueWrap.style.display = chat ? '' : 'none';
     const emptyPane = root.querySelector('#ai-chat-empty');
     const chatPane = root.querySelector('#ai-chat-pane');
-    if (emptyPane) emptyPane.style.display = chat ? 'none' : '';
-    if (chatPane) chatPane.style.display = chat ? '' : 'none';
+    if (emptyPane) emptyPane.style.display = chat ? 'none' : 'flex';
+    if (chatPane) chatPane.style.display = chat ? 'flex' : 'none';
     renderChatPane();
 }
 
@@ -379,64 +545,72 @@ function chatShellHtml() {
     const projects = session.projects || [];
     const projectOptions = projects.map(p =>
         `<option value="${escapeAttr(p.id)}">${escapeHtml(p.name)}</option>`).join('');
-    const selectedNew = session.newChatProjectId || defaultProjectId();
     const canCreate = projects.length > 0 && Boolean(session.status && session.status.enabled && session.status.configured);
     return `
-    <div class="ai-layout" id="ai-root">
-        <aside class="ai-chats-panel">
-            <div class="ai-panel-head">
-                <div class="ai-panel-title">Chats</div>
-                <button type="button" class="btn btn-primary btn-sm" id="ai-new-chat-btn">New chat</button>
-            </div>
-            <div class="ai-new-chat">
-                <select id="ai-new-project" class="form-select" ${canCreate ? '' : 'disabled'}>
-                    ${projectOptions}
-                </select>
-                <span class="ai-hint">New chats are bound to the selected project.</span>
-            </div>
-            <div class="ai-chats-list" id="ai-chats-list"></div>
-        </aside>
-        <section class="ai-chat-panel">
-            <div class="ai-chat-head">
-                <div class="ai-chat-head-main">
-                    <div class="ai-chat-title-lg" id="ai-chat-title">AI Assistant</div>
-                    <div class="ai-chat-meta" id="ai-chat-meta"></div>
+    <div class="ai-shell">
+        <div class="ai-layout" id="ai-root">
+            <aside class="ai-chats-panel">
+                <div class="ai-panel-head">
+                    <div>
+                        <div class="ai-panel-title">AI Assistant</div>
+                        <div class="ai-panel-sub">Per-project chat · step-by-step agent</div>
+                    </div>
+                    <button type="button" class="btn btn-primary btn-sm" id="ai-new-chat-btn">New chat</button>
                 </div>
-                <div class="ai-chat-head-side">
-                    <div id="ai-budget-slot"></div>
+                <div class="ai-new-chat">
+                    <select id="ai-new-project" class="form-select" ${canCreate ? '' : 'disabled'}>
+                        ${projectOptions}
+                    </select>
+                    <span class="ai-hint">New chats are bound to the selected project.</span>
                 </div>
-            </div>
-            <div id="ai-notice-slot"></div>
-            <div class="ai-chat-body">
-                <div id="ai-chat-empty" class="ai-chat-empty">
-                    <div class="ai-welcome-title">Start or select a chat</div>
-                    <div class="ai-welcome-text">Create a new chat for a project on the left. You can keep several chats running in parallel. Context includes the page you are on and an optional issue ID from any view.</div>
-                </div>
-                <div id="ai-chat-pane" style="display:none;">
-                    <div class="ai-messages" id="ai-messages"></div>
-                    <form class="ai-composer" id="ai-composer">
-                        <div class="ai-context-row">
-                            <span class="ai-context-page" id="ai-page-context"></span>
-                            <span id="ai-issue-wrap" class="ai-issue-wrap">
-                                <label class="ai-issue-label" for="ai-issue-input">Issue ID</label>
-                                <input type="text" id="ai-issue-input" class="form-input ai-issue-input" placeholder="optional" autocomplete="off">
-                            </span>
+                <div class="ai-chats-list" id="ai-chats-list"></div>
+            </aside>
+            <section class="ai-chat-panel">
+                <div class="ai-chat-head">
+                    <div class="ai-chat-head-main">
+                        <div class="ai-chat-title-lg" id="ai-chat-title">AI Assistant</div>
+                        <div class="ai-chat-meta" id="ai-chat-meta"></div>
+                    </div>
+                    <div class="ai-chat-head-side">
+                        <div class="ai-chat-head-actions" id="ai-chat-head-actions">
+                            <button type="button" class="btn btn-sm" data-ai-action="clear-chat" title="Clear messages">Clear</button>
+                            <button type="button" class="btn btn-sm btn-danger" data-ai-action="delete-chat" title="Delete chat">Delete</button>
                         </div>
-                        <div class="ai-suggestions" id="ai-suggestions">
-                            <button type="button" class="ai-suggestion" data-ai-action="suggestion" data-text="Summarize the open issues in this project and point out the most important ones.">Summarize open issues</button>
-                            <button type="button" class="ai-suggestion" data-ai-action="suggestion" data-text="Create a dashboard with issue trend, severity breakdown and release adoption charts.">Build a dashboard</button>
-                            <button type="button" class="ai-suggestion" data-ai-action="suggestion" data-text="Analyze recent events and suggest useful KPIs for this project.">Analyze events</button>
-                            <button type="button" class="ai-suggestion" data-ai-action="suggestion" data-text="How do I create a custom dashboard in FortenLog?">How to use the UI</button>
-                        </div>
-                        <div class="ai-input-row">
-                            <textarea id="ai-input" class="form-input ai-textarea" rows="3" placeholder="Ask a question…"></textarea>
-                            <button type="submit" class="btn btn-primary" id="ai-send-btn">Send</button>
-                        </div>
-                        <div class="ai-composer-hint">Enter to send · Shift+Enter for a new line</div>
-                    </form>
+                        <div id="ai-budget-slot"></div>
+                    </div>
                 </div>
-            </div>
-        </section>
+                <div id="ai-notice-slot"></div>
+                <div class="ai-chat-body">
+                    <div id="ai-chat-empty" class="ai-chat-empty">
+                        <div class="ai-welcome-title">Start or select a chat</div>
+                        <div class="ai-welcome-text">Create a new chat for a project on the left. You can keep several chats running in parallel. Context includes the page you are on and an optional issue ID from any view.</div>
+                    </div>
+                    <div id="ai-chat-pane" style="display:none;">
+                        <div class="ai-messages" id="ai-messages"></div>
+                        <form class="ai-composer" id="ai-composer">
+                            <div class="ai-context-row">
+                                <span class="ai-context-page" id="ai-page-context"></span>
+                                <span id="ai-issue-wrap" class="ai-issue-wrap">
+                                    <label class="ai-issue-label" for="ai-issue-input">Issue ID</label>
+                                    <input type="text" id="ai-issue-input" class="form-input ai-issue-input" placeholder="optional" autocomplete="off">
+                                </span>
+                            </div>
+                            <div class="ai-suggestions" id="ai-suggestions">
+                                <button type="button" class="ai-suggestion" data-ai-action="suggestion" data-text="Summarize the open issues in this project and point out the most important ones.">Summarize open issues</button>
+                                <button type="button" class="ai-suggestion" data-ai-action="suggestion" data-text="Create a dashboard with issue trend, severity breakdown and release adoption charts.">Build a dashboard</button>
+                                <button type="button" class="ai-suggestion" data-ai-action="suggestion" data-text="Analyze recent events and suggest useful KPIs for this project.">Analyze events</button>
+                                <button type="button" class="ai-suggestion" data-ai-action="suggestion" data-text="How do I create a custom dashboard in FortenLog?">How to use the UI</button>
+                            </div>
+                            <div class="ai-input-row">
+                                <textarea id="ai-input" class="form-input ai-textarea" rows="2" placeholder="Ask a question…"></textarea>
+                                <button type="submit" class="btn btn-primary" id="ai-send-btn">Send</button>
+                            </div>
+                            <div class="ai-composer-hint">Enter to send · Shift+Enter for a new line</div>
+                        </form>
+                    </div>
+                </div>
+            </section>
+        </div>
     </div>`;
 }
 
@@ -450,40 +624,107 @@ async function refreshChats() {
     }
 }
 
+function applyChatPayload(chatId, st, data) {
+    if (Array.isArray(data.messages)) {
+        const pending = (st.messages || []).filter(m => m.pending);
+        let messages = data.messages.slice();
+        // While a send is in flight the server may not have persisted the user row yet;
+        // keep showing the optimistic bubble until a new user message appears (or the send ends).
+        if (pending.length > 0 && st.sending) {
+            const baseline = st.sendBaseline;
+            const persisted = baseline
+                ? messages.some(m => m.role === 'user' && !baseline.has(m.id))
+                : false;
+            if (!persisted) messages = messages.concat(pending);
+        }
+        st.messages = messages;
+    }
+    if (Array.isArray(data.proposals)) st.proposals = data.proposals;
+    st.loaded = true;
+    if (data.chat) {
+        const chat = findChat(chatId);
+        if (chat) {
+            chat.title = data.chat.title;
+            chat.project_id = data.chat.project_id;
+        }
+    }
+}
+
+async function fetchChatIntoState(chatId) {
+    const res = await api(`/api/ai/chats/${encodeURIComponent(chatId)}`);
+    if (res.status !== 200 || !res.data) {
+        return { ok: false, res };
+    }
+    const st = getChatState(chatId);
+    applyChatPayload(chatId, st, res.data);
+    return { ok: true, res };
+}
+
 async function loadChat(chatId) {
     const st = getChatState(chatId);
     if (st.loading) return;
     st.loading = true;
     st.error = '';
     renderChatPane();
-    const res = await api(`/api/ai/chats/${encodeURIComponent(chatId)}`);
+    const { ok, res } = await fetchChatIntoState(chatId);
     st.loading = false;
-    if (res.status === 200 && res.data) {
-        st.messages = Array.isArray(res.data.messages) ? res.data.messages : [];
-        st.proposals = Array.isArray(res.data.proposals) ? res.data.proposals : [];
-        st.loaded = true;
-        if (res.data.chat) {
-            const chat = findChat(chatId);
-            if (chat) {
-                chat.title = res.data.chat.title;
-                chat.project_id = res.data.chat.project_id;
-            }
-        }
+    if (ok) {
+        st.scrollToBottom = true;
     } else {
         st.error = res.error || 'Failed to load chat';
     }
     if (session.activeChatId === chatId) renderChatPane();
 }
 
+function startChatPolling(chatId) {
+    const st = getChatState(chatId);
+    if (st.pollTimer) clearInterval(st.pollTimer);
+    let inFlight = false;
+    const tick = async () => {
+        if (!st.sending || inFlight) return;
+        inFlight = true;
+        try {
+            const res = await api(`/api/ai/chats/${encodeURIComponent(chatId)}`);
+            if (!st.sending) return;
+            if (res.status === 200 && res.data) {
+                applyChatPayload(chatId, st, res.data);
+                if (session.activeChatId === chatId) {
+                    renderChatPane();
+                    const list = session.root && session.root.querySelector('#ai-chats-list');
+                    if (list) list.innerHTML = chatsListHtml();
+                }
+            }
+        } catch (_) {
+            // Polling is best-effort; the request itself still completes normally.
+        } finally {
+            inFlight = false;
+        }
+    };
+    tick();
+    st.pollTimer = setInterval(tick, 900);
+}
+
+function stopChatPolling(chatId) {
+    const st = getChatState(chatId);
+    if (st && st.pollTimer) {
+        clearInterval(st.pollTimer);
+        st.pollTimer = null;
+    }
+}
+
 async function selectChat(chatId) {
     const prevInput = session.root && session.root.querySelector('#ai-input');
     if (prevInput) prevInput.blur();
     session.activeChatId = chatId;
-    renderAll();
     const st = getChatState(chatId);
+    st.scrollToBottom = true;
+    renderAll();
     if (!st.loaded) await loadChat(chatId);
     const input = session.root.querySelector('#ai-input');
-    if (input) input.focus();
+    if (input) {
+        input.focus();
+        autoResizeTextarea(input);
+    }
 }
 
 async function createChat() {
@@ -512,7 +753,8 @@ async function createChat() {
         message_count: 0,
         last_preview: null,
     });
-    getChatState(chat.id);
+    const st = getChatState(chat.id);
+    st.scrollToBottom = true;
     const prevInput = root.querySelector('#ai-input');
     if (prevInput) prevInput.blur();
     session.activeChatId = chat.id;
@@ -528,7 +770,10 @@ async function clearChat(chatId) {
         alert(`Failed to clear chat: ${res.error || res.status}`);
         return;
     }
+    stopChatPolling(chatId);
     const st = getChatState(chatId);
+    st.sending = false;
+    st.sendingStartedAt = 0;
     st.messages = [];
     st.proposals = [];
     st.error = '';
@@ -547,6 +792,7 @@ async function deleteChat(chatId) {
         alert(`Failed to delete chat: ${res.error || res.status}`);
         return;
     }
+    stopChatPolling(chatId);
     chatCache.delete(chatId);
     session.chats = session.chats.filter(c => c.id !== chatId);
     if (session.activeChatId === chatId) {
@@ -572,58 +818,83 @@ async function sendMessage() {
     const issueId = issueInput ? issueInput.value.trim() : (st.issueId || '');
     const page = window.location.pathname;
 
+    const optimisticId = `local-user-${Date.now()}`;
     st.error = '';
     st.sending = true;
+    st.sendingStartedAt = Date.now();
+    st.sendBaseline = new Set((st.messages || []).filter(m => !m.pending).map(m => m.id));
     st.draft = '';
-    if (input) input.value = '';
+    st.scrollToBottom = true;
+    st.messages = (st.messages || []).concat([{
+        id: optimisticId,
+        role: 'user',
+        content,
+        created_at: new Date().toISOString(),
+        pending: true,
+    }]);
+    if (input) {
+        input.value = '';
+        autoResizeTextarea(input);
+    }
     renderAll();
+    startChatPolling(chatId);
 
-    const res = await api(`/api/ai/chats/${encodeURIComponent(chatId)}/messages`, {
-        method: 'POST',
-        body: JSON.stringify({
-            content,
-            project_id: chat.project_id || undefined,
-            page,
-            issue_id: issueId || undefined,
-        }),
-    });
+    let res;
+    try {
+        res = await api(`/api/ai/chats/${encodeURIComponent(chatId)}/messages`, {
+            method: 'POST',
+            body: JSON.stringify({
+                content,
+                project_id: chat.project_id || undefined,
+                page,
+                issue_id: issueId || undefined,
+            }),
+        });
+    } catch (err) {
+        res = { status: 0, error: (err && err.message) || 'Network error' };
+    }
 
+    stopChatPolling(chatId);
     st.sending = false;
+    st.sendingStartedAt = 0;
+    st.sendBaseline = null;
     if (res.status === 200 && res.data) {
         const payload = res.data;
-        // Server returns the assistant message; append the user message locally
-        // (the chat is reloaded on next open, this keeps the live view in sync).
-        st.messages = (st.messages || []).concat([{
-            id: `local-user-${Date.now()}`,
-            role: 'user',
-            content,
-            created_at: new Date().toISOString(),
-        }]);
-        if (payload.message) {
-            st.messages.push(payload.message);
-        }
-        if (Array.isArray(payload.proposals) && payload.proposals.length > 0) {
-            const existing = new Map((st.proposals || []).map(p => [p.id, p]));
-            for (const p of payload.proposals) existing.set(p.id, p);
-            st.proposals = Array.from(existing.values());
-        }
         if (payload.budget && session.status) {
             session.status.budget = payload.budget;
         }
+        const refreshed = await fetchChatIntoState(chatId);
+        if (!refreshed.ok) {
+            // Fallback if the reload failed: replace optimistic user message with final assistant reply.
+            st.messages = (st.messages || []).filter(m => m.id !== optimisticId).concat([{
+                id: `local-user-${Date.now()}`,
+                role: 'user',
+                content,
+                created_at: new Date().toISOString(),
+            }]);
+            if (payload.message) st.messages.push(payload.message);
+            if (Array.isArray(payload.proposals) && payload.proposals.length > 0) {
+                const existing = new Map((st.proposals || []).map(p => [p.id, p]));
+                for (const p of payload.proposals) existing.set(p.id, p);
+                st.proposals = Array.from(existing.values());
+            }
+        }
         await refreshChats();
+        st.scrollToBottom = true;
     } else {
+        // Failed requests are not persisted; drop the optimistic bubble and restore the draft.
+        st.messages = (st.messages || []).filter(m => m.id !== optimisticId);
         st.error = res.error || `Request failed (${res.status})`;
         st.draft = content;
     }
+    renderAll();
     if (session.activeChatId === chatId) {
-        renderAll();
         const inputEl = session.root.querySelector('#ai-input');
         if (inputEl) {
             if (st.draft) inputEl.value = st.draft;
+            autoResizeTextarea(inputEl);
             inputEl.focus();
         }
-    } else {
-        renderAll();
     }
 }
 
@@ -669,16 +940,17 @@ function wireEvents(root) {
             if (chatId && chatId !== session.activeChatId) selectChat(chatId);
         } else if (action === 'clear-chat') {
             e.stopPropagation();
-            const chatId = target.dataset.chatId;
+            const chatId = target.dataset.chatId || session.activeChatId;
             if (chatId) clearChat(chatId);
         } else if (action === 'delete-chat') {
             e.stopPropagation();
-            const chatId = target.dataset.chatId;
+            const chatId = target.dataset.chatId || session.activeChatId;
             if (chatId) deleteChat(chatId);
         } else if (action === 'suggestion') {
             const input = root.querySelector('#ai-input');
             if (input && !input.disabled) {
                 input.value = target.dataset.text || '';
+                autoResizeTextarea(input);
                 input.focus();
                 const chatId = session.activeChatId;
                 if (chatId) getChatState(chatId).draft = input.value;
@@ -722,6 +994,7 @@ function wireEvents(root) {
         input.addEventListener('input', () => {
             const chatId = session.activeChatId;
             if (chatId) getChatState(chatId).draft = input.value;
+            autoResizeTextarea(input);
         });
         input.addEventListener('keydown', (e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -741,8 +1014,8 @@ function wireEvents(root) {
 }
 
 export async function renderAiView(container) {
-    container.innerHTML = `<div class="view-header"><div><h1 class="view-title">AI Assistant</h1><p class="view-subtitle">Issues, events and dashboards — with a review step for every change</p></div></div>
-        <div class="loading-spinner-wrap"><div class="spinner"></div></div>`;
+    container.style.padding = '0';
+    container.innerHTML = `<div class="ai-loading-page"><div class="spinner"></div></div>`;
 
     const [statusRes, chatsRes, projectsRes] = await Promise.all([
         api('/api/ai/status'),
@@ -751,7 +1024,7 @@ export async function renderAiView(container) {
     ]);
 
     if (statusRes.status === 401 || chatsRes.status === 401) {
-        container.innerHTML = `<div class="ai-notice">Session expired. Please sign in again.</div>`;
+        container.innerHTML = `<div class="ai-loading-page"><div class="ai-notice">Session expired. Please sign in again.</div></div>`;
         return;
     }
     session.status = statusRes.status === 200 ? statusRes.data : null;
@@ -770,12 +1043,7 @@ export async function renderAiView(container) {
         session.newChatProjectId = defaultProjectId();
     }
 
-    container.innerHTML = `<div class="view-header">
-            <div>
-                <h1 class="view-title">AI Assistant</h1>
-                <p class="view-subtitle">Ask about issues, events and the app UI — or let the assistant build dashboards for you</p>
-            </div>
-        </div>` + chatShellHtml();
+    container.innerHTML = chatShellHtml();
 
     const root = container.querySelector('#ai-root');
     session.root = root;

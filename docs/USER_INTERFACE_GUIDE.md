@@ -53,6 +53,8 @@ The **AI** section is a chat workspace with multiple conversations:
 
 - Create chats (optionally associated with a project or issue), switch between them, clear messages, delete chats.
 - Ask questions about issues, metrics and the app UI; the assistant can call read-only tools (projects, issues, dashboards, metric queries, GitHub file browsing when a repository is linked to the project).
+- For multi-part tasks the assistant plans the work and executes it step by step. While it works, the send button shows **Working…**, the UI polls the chat and renders a collapsible **Agent activity** panel with every tool step (pending, done or error) and elapsed time.
+- The chat view is full-height: the chat list is a narrow sidebar, messages fill the remaining area, and the composer stays pinned at the bottom.
 - It can propose dashboards/widgets. Proposals appear in the chat with **Accept** and **Reject**; accepted changes can be **Reverted** within the configured rollback window (default 60 minutes) unless overwritten by later edits.
 - Usage/budget status is shown; requests fail with a budget error when the monthly token limit is reached.
 - Defaults: context limit 100,000 tokens, compaction at 80%, 24-hour history TTL, monthly token limit 50,000,000 — all configurable in AI Settings. Provider request format is auto-selected (OpenAI chat or Anthropic messages) based on provider and model, with explicit `cache_control` blocks for the Anthropic-message format and session headers required by commandcode/opencode providers.

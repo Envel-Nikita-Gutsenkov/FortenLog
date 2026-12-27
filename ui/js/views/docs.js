@@ -805,6 +805,7 @@ export async function renderDocs(container) {
                             <p>Separate AI section with multiple parallel chats and a dedicated admin settings page.</p>
                             <ul>
                                 <li><strong>Chats</strong> — create a chat for a concrete project, switch between chats (each keeps its own draft, messages and proposals), Clear history, Delete chat.</li>
+                                <li><strong>Step-by-step progress</strong> — the user message appears immediately, and while the agent plans and runs tool steps the UI shows a collapsible <em>Agent activity</em> panel with live step status; the composer stays pinned at the bottom of the full-height chat view.</li>
                                 <li><strong>Proposals</strong> — the assistant proposes dashboard changes; you Accept, Reject or Revert (within the rollback window) directly in the chat.</li>
                                 <li><strong>AI Settings</strong> (admins) — provider, base URL, API format, model search, credentials, limits, GitHub token and token usage statistics.</li>
                             </ul>
@@ -1457,7 +1458,7 @@ await fetch("/api/dashboards", {
                             <li><strong>History window</strong> — messages older than <code>history_ttl_hours</code> are hidden/ignored; the UI shows the current TTL in the chat header. Clear removes visible history and expires pending proposals for that chat; Delete removes the chat.</li>
                             <li><strong>Page context</strong> — the UI attaches the current page, selected project, optional issue id and a short description of the FortenLog interface; you can ask how to use screens or investigate a specific issue.</li>
                             <li><strong>Maximum input</strong> — a single user message is capped at 32,000 characters.</li>
-                            <li><strong>Non-streaming</strong> — answers arrive as one completed response after tool rounds finish; provider timeout applies.</li>
+                            <li><strong>Non-streaming</strong> — the final answer arrives as one completed message after tool rounds finish; provider timeout applies. While rounds are running, the UI polls the chat and shows completed tool steps live in a collapsible <em>Agent activity</em> panel, so the chat behaves as a step-by-step agent without changing the provider request format.</li>
                         </ul>
 
                         <h3>5. Token efficiency: caching and auto-compaction</h3>
