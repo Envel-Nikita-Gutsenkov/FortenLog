@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import { bufferToBase64, base64ToBuffer, escapeHtml, escapeAttr } from '../utils.js';
 import { store } from '../store.js';
+import { initLang, setLang, syncDocumentLang, normalizeLangValue } from './dashboard/i18n.js';
 
 export async function renderSettings(container) {
     let settings = {
@@ -25,6 +26,11 @@ export async function renderSettings(container) {
         || (store.systemSettings && store.systemSettings.stability_target)
         || localStorage.getItem('fortenlog_stability_target')
         || '98.0';
+    let savedLanguage = '';
+    try { savedLanguage = localStorage.getItem('fortenlog_ui_lang') || ''; } catch (_) {}
+    const currentLanguage = savedLanguage
+        ? initLang(savedLanguage)
+        : (settings.ui_language ? initLang(normalizeLangValue(settings.ui_language)) : initLang());
 
     container.innerHTML = `
         <div class="view-content-inner" style="max-width: 1400px; padding: 32px; display: flex; flex-direction: column; gap: 32px;">
@@ -49,6 +55,18 @@ export async function renderSettings(container) {
                         <p class="text-secondary" style="font-size: 13px; line-height: 1.5; margin: 0;">Releases with crash-free rates below this value will be flagged as <b style="color:var(--error)">CRITICAL</b> in the Analytics dashboard. Recommended: 99.5%.</p>
                     </div>
                     <button class="btn btn-primary" id="btn-apply-analytics-settings" style="margin-top: 24px; height: 44px; padding: 0 24px; font-weight: 700; font-size: 13px;">Apply Thresholds</button>
+                </div>
+
+                <!-- Interface language -->
+                <div class="card" style="padding: 24px; border-radius: 16px;">
+                    <div style="font-size: 16px; font-weight: 800; color: var(--accent); margin-bottom: 16px; letter-spacing: 0.5px;">INTERFACE LANGUAGE</div>
+                    <div style="display: flex; gap: 16px; align-items: center; flex-wrap: wrap;">
+                        <select id="settings-language" class="search-input" style="max-width: 260px; height: 44px;">
+                            <option value="en"${currentLanguage === 'en' ? ' selected' : ''}>English</option>
+                            <option value="ru"${currentLanguage === 'ru' ? ' selected' : ''}>Русский</option>
+                        </select>
+                        <p class="text-secondary" style="font-size: 13px; margin: 0;">Applies to the localized Dashboard Builder and interface language metadata. Default: English.</p>
+                    </div>
                 </div>
 
                 <!-- Notifications -->
@@ -133,6 +151,11 @@ export async function renderSettings(container) {
     const applyBtn = container.querySelector('#btn-apply-analytics-settings');
     if (applyBtn) applyBtn.onclick = () => window.saveAnalyticsSettings();
 
+    const languageSelect = container.querySelector('#settings-language');
+    if (languageSelect) {
+        languageSelect.addEventListener('change', () => window.saveInterfaceLanguage(languageSelect.value));
+    }
+
     container.querySelectorAll('.channel-toggle').forEach(cb => {
         cb.addEventListener('change', () => window.toggleChannel(cb.getAttribute('data-channel'), cb.checked));
     });
@@ -141,6 +164,24 @@ export async function renderSettings(container) {
         btn.addEventListener('click', () => window.configureChannel(btn.getAttribute('data-channel')));
     });
 }
+
+window.saveInterfaceLanguage = async (value) => {
+    const language = setLang(normalizeLangValue(value));
+    syncDocumentLang(language);
+    if (store.systemSettings) store.systemSettings.ui_language = language;
+    try {
+        const res = await api('/api/system/settings', {
+            method: 'POST',
+            body: JSON.stringify({ ui_language: language })
+        });
+        if (res.status < 200 || res.status >= 300) {
+            console.warn('Failed to persist interface language on server:', res.error || res.status);
+        }
+    } catch (err) {
+        console.warn('Failed to persist interface language on server:', err);
+    }
+    return language;
+};
 
 window.saveAnalyticsSettings = async () => {
     const target = parseFloat(document.getElementById('stability-target').value);

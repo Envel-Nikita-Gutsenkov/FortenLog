@@ -2,8 +2,11 @@ import { store, updateStore } from './store.js';
 import { refreshData, api } from './api.js';
 import { auth } from './auth.js';
 import { bufferToBase64, base64ToBuffer, escapeHtml, escapeAttr } from './utils.js';
+import { initLang, syncDocumentLang } from './views/dashboard/i18n.js';
 
 window.store = store;
+initLang();
+syncDocumentLang();
 
 // --- URL Routing ---
 const ROUTE_SEGMENTS = {

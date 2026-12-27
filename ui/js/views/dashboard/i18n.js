@@ -2,7 +2,8 @@
 // Pure module: no DOM/localStorage access is performed unless guarded, so it
 // can be imported from Node in tests.
 
-const LANG_KEY = 'fortenlog_lang';
+// New key avoids inheriting the old implicit Russian default persisted by earlier builds.
+const LANG_KEY = 'fortenlog_ui_lang';
 
 const STRINGS = {
     ru: {
@@ -902,10 +903,10 @@ const STRINGS = {
 };
 
 function normalizeLang(lang) {
-    return String(lang || '').toLowerCase().startsWith('en') ? 'en' : 'ru';
+    return String(lang || '').toLowerCase().startsWith('ru') ? 'ru' : 'en';
 }
 
-let currentLang = 'ru';
+let currentLang = 'en';
 
 export function getLang() {
     return currentLang;
@@ -926,14 +927,14 @@ export function setLang(lang) {
     return currentLang;
 }
 
-/** Reads the persisted language (defaults to Russian). */
+/** Reads the persisted language (defaults to English). */
 export function initLang(lang) {
     if (lang) return setLang(lang);
     let stored = '';
     try {
         if (typeof localStorage !== 'undefined') stored = localStorage.getItem(LANG_KEY) || '';
     } catch (_) {}
-    return setLang(stored || 'ru');
+    return setLang(stored || 'en');
 }
 
 export function syncDocumentLang(lang) {
@@ -947,9 +948,9 @@ export function syncDocumentLang(lang) {
 
 export function t(key, vars = {}, lang) {
     const l = normalizeLang(lang || currentLang);
-    const dict = STRINGS[l] || STRINGS.ru;
+    const dict = STRINGS[l] || STRINGS.en;
     let text = dict[key];
-    if (text === undefined) text = STRINGS.ru[key];
+    if (text === undefined) text = STRINGS.en[key];
     if (text === undefined) return key;
     if (vars && typeof vars === 'object') {
         text = text.replace(/\{(\w+)\}/g, (match, name) => (
@@ -963,7 +964,7 @@ export function t(key, vars = {}, lang) {
 export function tItem(namespace, id, fallback, lang) {
     const key = `${namespace}.${id}`;
     const l = normalizeLang(lang || currentLang);
-    const dict = STRINGS[l] || STRINGS.ru;
+    const dict = STRINGS[l] || STRINGS.en;
     if (dict[key] !== undefined) return dict[key];
     if (STRINGS.en[key] !== undefined) return STRINGS.en[key];
     return fallback !== undefined && fallback !== null ? fallback : String(id);

@@ -37,8 +37,8 @@ for (const dict of [strings.ru, strings.en]) {
 // --- Language resolution -----------------------------------------------------
 assert.equal(normalizeLangValue('EN'), 'en');
 assert.equal(normalizeLangValue('ru-RU'), 'ru');
-assert.equal(normalizeLangValue('de'), 'ru');
-assert.equal(getLang(), 'ru', 'default language without storage must be ru');
+assert.equal(normalizeLangValue('de'), 'en');
+assert.equal(getLang(), 'en', 'default language without storage must be en');
 
 setLang('en');
 assert.equal(getLang(), 'en', 'setLang must switch the active language');
