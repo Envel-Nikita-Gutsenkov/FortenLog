@@ -424,6 +424,7 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/ai/chats/:id",
             get(crate::handlers::ai::get_chat).delete(crate::handlers::ai::delete_chat))
         .route("/api/ai/chats/:id/clear", post(crate::handlers::ai::clear_chat))
+        .route("/api/ai/chats/:id/stop", post(crate::handlers::ai::stop_message))
         .route("/api/ai/chats/:id/messages",
             get(crate::handlers::ai::get_messages).post(crate::handlers::ai::post_message))
         .route("/api/ai/proposals", get(crate::handlers::ai::list_proposals))

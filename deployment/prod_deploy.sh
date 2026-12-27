@@ -681,6 +681,16 @@ ${ADMIN_ALLOW_BLOCK}        limit_req zone=fortenlog_admin_api burst=60 nodelay;
         proxy_pass http://127.0.0.1:$APP_PORT;
     }
 
+    # AI assistant: provider calls and multi-round tool loops can run for
+    # minutes, well beyond the 60s default read timeout.
+    location ^~ /api/ai/ {
+        limit_req zone=fortenlog_admin_api burst=60 nodelay;
+        client_max_body_size 10M;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+        proxy_pass http://127.0.0.1:$APP_PORT;
+    }
+
     location /api/ {
         limit_req zone=fortenlog_admin_api burst=60 nodelay;
         client_max_body_size 10M;
@@ -766,6 +776,16 @@ ${ADMIN_ALLOW_BLOCK}        limit_req zone=fortenlog_admin_api burst=60 nodelay;
     location ^~ /v1/ {
         limit_req zone=fortenlog_api_v1 burst=120 nodelay;
         client_max_body_size 10M;
+        proxy_pass http://127.0.0.1:$APP_PORT;
+    }
+
+    # AI assistant: provider calls and multi-round tool loops can run for
+    # minutes, well beyond the 60s default read timeout.
+    location ^~ /api/ai/ {
+        limit_req zone=fortenlog_admin_api burst=60 nodelay;
+        client_max_body_size 10M;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
         proxy_pass http://127.0.0.1:$APP_PORT;
     }
 
@@ -1032,6 +1052,16 @@ http {
         location ^~ /v1/ {
             limit_req zone=api_v1_limit burst=120 nodelay;
             client_max_body_size 10M;
+            proxy_pass http://fortenlog:3000;
+        }
+
+        # AI assistant: provider calls and multi-round tool loops can run for
+        # minutes, well beyond the 60s default read timeout.
+        location ^~ /api/ai/ {
+            limit_req zone=admin_api_limit burst=60 nodelay;
+            client_max_body_size 10M;
+            proxy_read_timeout 600s;
+            proxy_send_timeout 600s;
             proxy_pass http://fortenlog:3000;
         }
 

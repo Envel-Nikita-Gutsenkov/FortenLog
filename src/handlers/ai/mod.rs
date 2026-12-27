@@ -9,6 +9,7 @@
 pub mod agent;
 pub mod config;
 pub mod context;
+pub mod docs;
 pub mod crypto;
 pub mod github;
 pub mod proposals;
@@ -816,6 +817,30 @@ pub async fn clear_chat(
     })
     .await?;
     Ok(Json(value))
+}
+
+/// Signals a running agent generation for this chat to stop. Idempotent:
+/// returns `stopped: false` when nothing is currently running.
+pub async fn stop_message(
+    State(state): State<Arc<AppState>>,
+    Extension(claims): Extension<Claims>,
+    Path(chat_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let username = claims.sub.clone();
+    let db = Arc::clone(&state.db_manager);
+    let id = chat_id.clone();
+    blocking_value(db, move |db| {
+        let conn = db
+            .get_system_conn()
+            .map_err(|e| (500u16, format!("database error: {}", e)))?;
+        if !agent::chat_exists(&conn, &username, &id).map_err(|e| (500u16, e))? {
+            return Err((404u16, "chat not found".to_string()));
+        }
+        Ok(json!({ "ok": true }))
+    })
+    .await?;
+    let stopped = agent::request_stop(&chat_id);
+    Ok(Json(json!({ "stopped": stopped })))
 }
 
 pub async fn get_messages(

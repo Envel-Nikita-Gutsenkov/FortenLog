@@ -11,6 +11,7 @@ const root = join(__dirname, '..', '..');
 const ai = readFileSync(join(root, 'ui', 'js', 'views', 'ai.js'), 'utf8');
 const css = readFileSync(join(root, 'ui', 'css', 'views.css'), 'utf8');
 const prompt = readFileSync(join(root, 'src', 'handlers', 'ai', 'context.rs'), 'utf8');
+const apiJs = readFileSync(join(root, 'ui', 'js', 'api.js'), 'utf8');
 
 // Optimistic send: the user bubble is pushed and rendered before the POST resolves.
 const sendStart = ai.indexOf('async function sendMessage');
@@ -49,5 +50,21 @@ assert.ok(/\.ai-agent-steps\s*\{/.test(css), 'agent step group must be styled');
 assert.ok(/const BASE_SYSTEM_PROMPT/.test(prompt), 'base system prompt must remain a static constant');
 assert.ok(/form a short plan/i.test(prompt), 'system prompt must instruct the agent to plan multi-part tasks');
 assert.ok(/step by step/i.test(prompt), 'system prompt must instruct the agent to execute step by step');
+
+// Stop generation: server-side cancel endpoint plus composer button and state.
+assert.ok(/async function stopGeneration/.test(ai), 'ai.js must implement stopGeneration');
+assert.ok(/\/stop`/.test(ai), 'stopGeneration must call the chat stop endpoint');
+assert.ok(/id="ai-stop-btn"/.test(ai), 'composer must include a Stop button');
+assert.ok(/data-ai-action="stop"/.test(ai), 'Stop button must use delegated listeners');
+assert.ok(/cancelling/.test(ai), 'chat state must track cancellation');
+assert.ok(/list_docs:/.test(ai) && /search_docs:/.test(ai) && /read_docs:/.test(ai), 'tool labels must cover documentation tools');
+
+// Documentation tools are advertised to the agent.
+assert.ok(/read_docs/.test(prompt), 'system prompt must mention documentation tools');
+
+// Never surface raw reverse-proxy HTML pages as API errors.
+assert.ok(/looksLikeHtml/.test(apiJs), 'api.js must detect HTML error pages');
+assert.ok(/504/.test(apiJs) && /Gateway timeout/.test(apiJs), 'api.js must explain 504 gateway timeouts');
+assert.ok(!/typeof parsed === 'string' \? parsed/.test(apiJs), 'api.js must not surface raw HTML as the error message');
 
 console.log('AI view checks passed.');

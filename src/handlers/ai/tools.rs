@@ -240,6 +240,35 @@ pub fn tool_defs() -> Vec<ToolDef> {
                 &["project_id", "query"],
             ),
         },
+        ToolDef {
+            name: "list_docs".to_string(),
+            description: "List the built-in FortenLog documentation sections (id, title, size). Call this first to find the section id for read_docs or search_docs when answering questions about the UI, REST API, Sentry/PostHog SDK integrations, deployment or troubleshooting.".to_string(),
+            parameters: obj(json!({}), &[]),
+        },
+        ToolDef {
+            name: "search_docs".to_string(),
+            description: "Search the built-in FortenLog documentation (UI guide, REST API, Sentry/PostHog SDK guides, deployment, troubleshooting) for a keyword or phrase. Returns section id, title and a short snippet with its offset; follow up with read_docs to read the surrounding text. Use this instead of guessing how FortenLog works.".to_string(),
+            parameters: obj(
+                json!({
+                    "query": string_prop("Case-insensitive keyword or phrase to search for."),
+                    "section": string_prop("Optional section id to restrict the search (see list_docs)."),
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 20, "description": "Maximum number of snippets to return (default 8)."}
+                }),
+                &["query"],
+            ),
+        },
+        ToolDef {
+            name: "read_docs".to_string(),
+            description: "Read a built-in FortenLog documentation section as plain text. Returns content plus total_chars/truncated/next_offset; call again with offset to continue when truncated. Use list_docs for valid section ids and search_docs to locate a topic. Ground answers about FortenLog screens, REST API /v1, SDK setup, deployment and troubleshooting in this documentation rather than guessing.".to_string(),
+            parameters: obj(
+                json!({
+                    "section": string_prop("Documentation section id from list_docs (for example rest-api, python, troubleshooting)."),
+                    "offset": {"type": "integer", "minimum": 0, "description": "Character offset to start reading from (default 0). Use next_offset from a previous read to continue."},
+                    "max_chars": {"type": "integer", "minimum": 200, "maximum": 16000, "description": "Maximum characters to return (default 8000)."}
+                }),
+                &["section"],
+            ),
+        },
     ]
 }
 
@@ -321,6 +350,9 @@ pub async fn execute(ctx: &ToolContext, call: &ToolCall) -> Value {
         "github_tree" => tool_github_tree(ctx, args).await,
         "github_read_file" => tool_github_read_file(ctx, args).await,
         "github_search" => tool_github_search(ctx, args).await,
+        "list_docs" => tool_list_docs(),
+        "search_docs" => tool_search_docs(args),
+        "read_docs" => tool_read_docs(args),
         other => Err(format!("unknown tool '{}'", other)),
     };
     match result {
@@ -343,6 +375,25 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
         .and_then(|v| v.as_str())
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
+}
+
+fn tool_list_docs() -> Result<Value, String> {
+    Ok(super::docs::list_sections_json())
+}
+
+fn tool_search_docs(args: Value) -> Result<Value, String> {
+    let query = str_arg(&args, "query").ok_or_else(|| "query is required".to_string())?;
+    let section = str_arg(&args, "section");
+    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(8) as usize;
+    super::docs::search_sections(query, section, limit)
+}
+
+fn tool_read_docs(args: Value) -> Result<Value, String> {
+    let section = str_arg(&args, "section")
+        .ok_or_else(|| "section is required; call list_docs to see valid section ids".to_string())?;
+    let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let max_chars = args.get("max_chars").and_then(|v| v.as_u64()).unwrap_or(8000) as usize;
+    super::docs::read_section(section, offset, max_chars)
 }
 
 fn require_project(ctx: &ToolContext, args: &Value) -> Result<ProjectBrief, String> {
@@ -1545,6 +1596,9 @@ mod tests {
             "github_tree",
             "github_read_file",
             "github_search",
+            "list_docs",
+            "search_docs",
+            "read_docs",
         ]);
         assert_eq!(
             serde_json::to_string(&a).unwrap(),
@@ -1552,6 +1606,32 @@ mod tests {
         );
         // GitHub tools are always defined regardless of configuration.
         assert!(names.iter().any(|n| n == "github_read_file"));
+    }
+
+    #[test]
+    fn docs_tools_read_and_search() {
+        let list = tool_list_docs().unwrap();
+        let ids: Vec<&str> = list["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s["id"].as_str())
+            .collect();
+        assert!(ids.contains(&"python"));
+        assert!(ids.contains(&"rest-api"));
+
+        let read = tool_read_docs(json!({"section": "python", "max_chars": 1200})).unwrap();
+        assert_eq!(read["section"], json!("python"));
+        assert!(read["content"].as_str().unwrap().contains("sentry_sdk"));
+        assert!(read["total_chars"].as_u64().unwrap() > 1200);
+
+        let missing = tool_read_docs(json!({})).unwrap_err();
+        assert!(missing.contains("section is required"));
+        let unknown = tool_read_docs(json!({"section": "nope"})).unwrap_err();
+        assert!(unknown.contains("unknown documentation section"));
+
+        let search = tool_search_docs(json!({"query": "Electron", "section": "electron", "limit": 3})).unwrap();
+        assert!(search["count"].as_u64().unwrap() >= 1);
     }
 
     #[test]

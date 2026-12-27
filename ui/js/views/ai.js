@@ -23,6 +23,7 @@ function getChatState(chatId) {
             loaded: false,
             loading: false,
             sending: false,
+            cancelling: false,
             sendingStartedAt: 0,
             sendBaseline: null,
             pollTimer: null,
@@ -265,6 +266,9 @@ const TOOL_LABELS = {
     github_tree: 'Exploring repository tree',
     github_read_file: 'Reading source file',
     github_search: 'Searching repository code',
+    list_docs: 'Reading documentation index',
+    read_docs: 'Reading FortenLog documentation',
+    search_docs: 'Searching FortenLog documentation',
 };
 
 function toolLabel(name) {
@@ -425,7 +429,8 @@ function messagesHtml(chatId) {
     }
     if (st.sending) {
         const elapsed = st.sendingStartedAt ? Math.max(0, Math.round((Date.now() - st.sendingStartedAt) / 1000)) : 0;
-        rows.push(`<div class="ai-thinking ai-thinking-live"><div class="spinner spinner-sm"></div> <span>Agent is working through the steps${elapsed ? ` · ${elapsed}s` : ''}…</span></div>`);
+        const statusText = st.cancelling ? 'Stopping…' : `Agent is working through the steps${elapsed ? ` · ${elapsed}s` : ''}…`;
+        rows.push(`<div class="ai-thinking ai-thinking-live"><div class="spinner spinner-sm"></div> <span>${escapeHtml(statusText)}</span></div>`);
     }
     if (st.error) {
         rows.push(`<div class="ai-error">${escapeHtml(st.error)}</div>`);
@@ -483,6 +488,7 @@ function updateComposerState() {
     const st = chatId ? getChatState(chatId) : null;
     const input = root.querySelector('#ai-input');
     const btn = root.querySelector('#ai-send-btn');
+    const stopBtn = root.querySelector('#ai-stop-btn');
     const issueInput = root.querySelector('#ai-issue-input');
     const chat = chatId ? findChat(chatId) : null;
     if (input && document.activeElement !== input) {
@@ -503,6 +509,13 @@ function updateComposerState() {
     if (btn) {
         btn.disabled = !canSend || Boolean(st && st.sending);
         btn.textContent = st && st.sending ? 'Working…' : 'Send';
+    }
+    if (stopBtn) {
+        const sending = Boolean(st && st.sending);
+        const stopping = Boolean(st && st.cancelling);
+        stopBtn.style.display = sending ? '' : 'none';
+        stopBtn.disabled = !sending || stopping;
+        stopBtn.textContent = stopping ? 'Stopping…' : 'Stop';
     }
     const headActions = root.querySelector('#ai-chat-head-actions');
     if (headActions) headActions.style.display = chat ? '' : 'none';
@@ -603,6 +616,7 @@ function chatShellHtml() {
                             </div>
                             <div class="ai-input-row">
                                 <textarea id="ai-input" class="form-input ai-textarea" rows="2" placeholder="Ask a question…"></textarea>
+                                <button type="button" class="btn btn-danger" id="ai-stop-btn" data-ai-action="stop" style="display:none;">Stop</button>
                                 <button type="submit" class="btn btn-primary" id="ai-send-btn">Send</button>
                             </div>
                             <div class="ai-composer-hint">Enter to send · Shift+Enter for a new line</div>
@@ -773,6 +787,7 @@ async function clearChat(chatId) {
     stopChatPolling(chatId);
     const st = getChatState(chatId);
     st.sending = false;
+    st.cancelling = false;
     st.sendingStartedAt = 0;
     st.messages = [];
     st.proposals = [];
@@ -821,6 +836,7 @@ async function sendMessage() {
     const optimisticId = `local-user-${Date.now()}`;
     st.error = '';
     st.sending = true;
+    st.cancelling = false;
     st.sendingStartedAt = Date.now();
     st.sendBaseline = new Set((st.messages || []).filter(m => !m.pending).map(m => m.id));
     st.draft = '';
@@ -856,10 +872,15 @@ async function sendMessage() {
 
     stopChatPolling(chatId);
     st.sending = false;
+    st.cancelling = false;
     st.sendingStartedAt = 0;
     st.sendBaseline = null;
     if (res.status === 200 && res.data) {
         const payload = res.data;
+        if (payload.cancelled) {
+            // The server stopped the generation and persisted a short assistant note.
+            st.error = '';
+        }
         if (payload.budget && session.status) {
             session.status.budget = payload.budget;
         }
@@ -895,6 +916,19 @@ async function sendMessage() {
             autoResizeTextarea(inputEl);
             inputEl.focus();
         }
+    }
+}
+
+async function stopGeneration(chatId) {
+    const st = getChatState(chatId);
+    if (!chatId || !st.sending || st.cancelling) return;
+    st.cancelling = true;
+    renderChatPane();
+    const res = await api(`/api/ai/chats/${encodeURIComponent(chatId)}/stop`, { method: 'POST', body: '{}' });
+    if (res.status !== 200 && st.sending) {
+        st.cancelling = false;
+        st.error = res.error || `Failed to stop (${res.status})`;
+        if (session.activeChatId === chatId) renderChatPane();
     }
 }
 
@@ -946,6 +980,10 @@ function wireEvents(root) {
             e.stopPropagation();
             const chatId = target.dataset.chatId || session.activeChatId;
             if (chatId) deleteChat(chatId);
+        } else if (action === 'stop') {
+            e.preventDefault();
+            const chatId = target.dataset.chatId || session.activeChatId;
+            if (chatId) stopGeneration(chatId);
         } else if (action === 'suggestion') {
             const input = root.querySelector('#ai-input');
             if (input && !input.disabled) {

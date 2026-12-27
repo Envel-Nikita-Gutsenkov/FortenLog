@@ -15,15 +15,34 @@ export async function api(url, options = {}) {
             if (!text) return null;
             try { return JSON.parse(text); } catch { return text; }
         };
+        const looksLikeHtml = (text) => /^\s*</.test(text) || /<html[\s>]/i.test(text) || /<!doctype/i.test(text);
+        const friendlyError = (status) => {
+            if (status === 504) return 'Gateway timeout (504): the request took longer than the reverse proxy allows. Increase proxy_read_timeout for /api/ai/ in nginx, or stop the request and retry.';
+            if (status === 502) return 'Bad gateway (502): the server or AI provider did not respond in time.';
+            if (status === 503) return 'Service unavailable (503). Try again shortly.';
+            return `Server returned an HTML error page (HTTP ${status})`;
+        };
         if (!res.ok) {
             const text = await res.text();
             const parsed = parseBody(text);
-            const error = (parsed && typeof parsed === 'object' && (parsed.error || parsed.message)) || (typeof parsed === 'string' ? parsed : '') || 'Request failed';
+            const isHtml = typeof parsed === 'string' && looksLikeHtml(parsed);
+            const objectError = parsed && typeof parsed === 'object' && (parsed.error || parsed.message);
+            let error;
+            if (objectError) {
+                error = objectError;
+            } else if (isHtml || res.status === 502 || res.status === 503 || res.status === 504) {
+                // Never surface raw reverse-proxy HTML pages as the error text.
+                error = friendlyError(res.status);
+            } else if (typeof parsed === 'string' && parsed.trim()) {
+                error = parsed.length > 500 ? `${parsed.slice(0, 500)}…` : parsed;
+            } else {
+                error = 'Request failed';
+            }
             if (res.status === 401 && !url.includes('/api/system/login') && !url.includes('/api/system/me')) {
                 localStorage.removeItem('logged_in');
                 window.location.reload();
             }
-            return { status: res.status, data: parsed, error };
+            return { status: res.status, data: isHtml ? null : parsed, error };
         }
         const text = await res.text();
         return {

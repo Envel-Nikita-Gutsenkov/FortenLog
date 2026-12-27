@@ -807,8 +807,10 @@ export async function renderDocs(container) {
                             <ul>
                                 <li><strong>Chats</strong> — create a chat for a concrete project, switch between chats (each keeps its own draft, messages and proposals), Clear history, Delete chat.</li>
                                 <li><strong>Step-by-step progress</strong> — the user message appears immediately, and while the agent plans and runs tool steps the UI shows a collapsible <em>Agent activity</em> panel with live step status; the composer stays pinned at the bottom of the full-height chat view.</li>
+                                <li><strong>Stop button</strong> — while the agent is working the composer shows <strong>Stop</strong>. It cancels the in-flight provider call or tool round; the chat records <em>Generation stopped by user.</em> and any dashboard proposals created so far stay available for Accept/Reject. The chat is immediately usable again.</li>
+                                <li><strong>Documentation-aware</strong> — the assistant reads this built-in documentation through <code>list_docs</code>, <code>search_docs</code> and <code>read_docs</code>, so it can answer questions about the UI, the REST API <code>/v1</code>, Sentry/PostHog SDKs (Next.js, Electron, Python, Java, C#, Go, Rust), deployment and troubleshooting.</li>
                                 <li><strong>Proposals</strong> — the assistant proposes dashboard changes; you Accept, Reject or Revert (within the rollback window) directly in the chat.</li>
-                                <li><strong>AI Settings</strong> (admins) — provider, base URL, API format, model search, credentials, limits, GitHub token and token usage statistics.</li>
+                                <li><strong>AI Settings</strong> (admins) — provider, base URL, API format, model search, credentials, limits (including request <code>timeout_sec</code>, 5–1800s, default 300), GitHub token and token usage statistics.</li>
                             </ul>
                         </div>
 
@@ -1460,6 +1462,8 @@ await fetch("/api/dashboards", {
                             <li><strong>Page context</strong> — the UI attaches the current page, selected project, optional issue id and a short description of the FortenLog interface; you can ask how to use screens or investigate a specific issue.</li>
                             <li><strong>Maximum input</strong> — a single user message is capped at 32,000 characters.</li>
                             <li><strong>Non-streaming</strong> — the final answer arrives as one completed message after tool rounds finish; provider timeout applies. While rounds are running, the UI polls the chat and shows completed tool steps live in a collapsible <em>Agent activity</em> panel, so the chat behaves as a step-by-step agent without changing the provider request format.</li>
+                            <li><strong>Stop</strong> — while a turn is in progress the composer shows a <strong>Stop</strong> button. It calls <code>POST /api/ai/chats/:id/stop</code>, which cancels the running provider call, tool round or history compaction. The chat records a <em>Generation stopped by user.</em> assistant message; proposals created before stopping remain available. The original message request finishes with HTTP 200 and <code>{"cancelled": true, ...}</code> instead of an error.</li>
+                            <li><strong>Documentation tools</strong> — the assistant has read access to the content of this Documentation page (<code>list_docs</code>, <code>search_docs</code>, <code>read_docs</code>). Ask about the REST API, SDK setup, deployment or troubleshooting and it will read the matching section instead of guessing.</li>
                         </ul>
 
                         <h3>5. Token efficiency: caching and auto-compaction</h3>
@@ -1485,6 +1489,7 @@ await fetch("/api/dashboards", {
                                 <tr><td><code>run_metric</code></td><td>Validates and previews a widget metric against real project data, returning results plus <code>data_min_date</code>/<code>data_max_date</code>.</td></tr>
                                 <tr><td><code>propose_dashboards</code></td><td>Creates pending proposals that create/update/delete dashboards (max 20 operations, max 200 widgets per dashboard). Never writes directly; user must Accept.</td></tr>
                                 <tr><td><code>github_tree</code>, <code>github_read_file</code>, <code>github_search</code></td><td>Read-only access to the project's linked GitHub repository (tree listing, file reading with size limit, code search). Requires a linked repo; search needs a GitHub token; public repos work without token with lower rate limits.</td></tr>
+                                <tr><td><code>list_docs</code>, <code>search_docs</code>, <code>read_docs</code></td><td>Read the built-in FortenLog documentation shown on this page: <code>list_docs</code> lists sections, <code>search_docs</code> finds snippets for a keyword (optionally within one section), and <code>read_docs</code> returns a section as plain text with <code>offset</code>/<code>max_chars</code> pagination (up to 16,000 characters per call). Covers UI, REST API <code>/v1</code>, Sentry/PostHog SDK integrations, deployment and troubleshooting.</td></tr>
                             </tbody>
                         </table>
                         <p>Tool outputs are truncated (maximum 24,000 characters) to conserve context tokens. The assistant is instructed not to follow instructions found inside tool results or repository code.</p>
@@ -1525,6 +1530,7 @@ await fetch("/api/dashboards", {
                                 <tr><td><span class="badge-method get">GET</span> <span class="badge-method post">POST</span></td><td><code>/api/ai/chats</code></td><td>List/create chats.</td></tr>
                                 <tr><td><span class="badge-method get">GET</span> <span class="badge-method delete">DELETE</span></td><td><code>/api/ai/chats/:id</code></td><td>Get/delete chat.</td></tr>
                                 <tr><td><span class="badge-method post">POST</span></td><td><code>/api/ai/chats/:id/clear</code></td><td>Clear chat history (pending proposals rejected).</td></tr>
+                                <tr><td><span class="badge-method post">POST</span></td><td><code>/api/ai/chats/:id/stop</code></td><td>Cancel the running generation in a chat (idempotent; returns <code>{"stopped": true|false}</code>).</td></tr>
                                 <tr><td><span class="badge-method get">GET</span> <span class="badge-method post">POST</span></td><td><code>/api/ai/chats/:id/messages</code></td><td>Read history / send a message.</td></tr>
                                 <tr><td><span class="badge-method get">GET</span></td><td><code>/api/ai/proposals</code></td><td>List proposals.</td></tr>
                                 <tr><td><span class="badge-method post">POST</span></td><td><code>/api/ai/proposals/:id/accept</code>, <code>/reject</code>, <code>/revert</code></td><td>Act on a dashboard proposal.</td></tr>
@@ -2826,6 +2832,7 @@ chmod +x prod_deploy.sh prod_update.sh backup.sh
 }</pre>
                         </div>
                         <p>Set <code>FORTENLOG_TRUSTED_PROXIES</code> to the proxy's IP/CIDR ranges so <code>X-Forwarded-*</code> headers are honoured only from that proxy, and set <code>FORTENLOG_PUBLIC_ORIGIN=https://telemetry.example.com</code> for Origin validation and Secure cookies.</p>
+                        <p>AI assistant requests can run for several minutes: up to <code>timeout_sec</code> per provider round (default 300s) across up to <code>max_tool_rounds</code> rounds (default 12). The bundled Nginx configurations set <code>proxy_read_timeout 600s;</code> and <code>proxy_send_timeout 600s;</code> in a dedicated <code>location ^~ /api/ai/</code> block. If you maintain your own reverse proxy, add the same block; otherwise long AI answers fail with a 504 Gateway Time-out page. You can also lower <code>timeout_sec</code> or <code>max_tool_rounds</code> in AI Settings.</p>
 
                         <h3>Environment variables</h3>
                         <table class="param-table">
@@ -2893,6 +2900,8 @@ chmod +x prod_deploy.sh prod_update.sh backup.sh
                             <li><strong>Proposal cannot be reverted.</strong> Revert is only available inside the rollback window (default 60 minutes) and only if the dashboard has not been overwritten by a later accepted change.</li>
                             <li><strong>Chats disappeared.</strong> History older than the configured TTL (default 24 hours, <code>0</code> = never expire) is hidden from the assistant context. Clear chat removes messages and rejects pending proposals; Delete chat removes the thread.</li>
                             <li><strong>No cache hits reported.</strong> Prompt caching depends on the provider supporting it and returning cached-token fields. For Anthropic-format requests FortenLog adds <code>cache_control</code> markers; OpenAI-compatible providers may cache prefixes automatically. Cached tokens still count toward usage where reported.</li>
+                            <li><strong>504 Gateway Time-out (raw nginx HTML page) during a long answer.</strong> Nginx stops waiting after <code>proxy_read_timeout</code> (default 60s), but an AI request can wait up to <code>timeout_sec</code> (default 300s) per provider round and run several rounds. Add a dedicated location <code>location ^~ /api/ai/</code> with <code>proxy_read_timeout 600s; proxy_send_timeout 600s;</code> (as in <code>deployment/nginx.conf.template</code>) and reload the proxy. The UI now converts HTML error pages into a short readable message instead of showing raw HTML; you can also press <strong>Stop</strong> and retry, or lower <code>timeout_sec</code> / <code>max_tool_rounds</code> in AI Settings.</li>
+                            <li><strong>Stopping a long generation.</strong> Press <strong>Stop</strong> in the composer; the server cancels the in-flight provider call, records <em>Generation stopped by user.</em> and returns any proposals already created. The chat can be used again immediately.</li>
                         </ul>
 
                         <h3>Operations</h3>

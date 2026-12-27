@@ -86,6 +86,79 @@ fn chat_lock(chat_id: &str) -> Arc<tokio::sync::Mutex<()>> {
 }
 
 // ---------------------------------------------------------------------------
+// Active generation cancellation (Stop button)
+// ---------------------------------------------------------------------------
+
+fn active_generations(
+) -> &'static dashmap::DashMap<String, Arc<tokio::sync::watch::Sender<bool>>> {
+    static ACTIVE: OnceLock<
+        dashmap::DashMap<String, Arc<tokio::sync::watch::Sender<bool>>>,
+    > = OnceLock::new();
+    ACTIVE.get_or_init(dashmap::DashMap::new)
+}
+
+/// Removes the cancellation entry when the generation ends, unless a newer
+/// generation for the same chat has already replaced it.
+struct GenerationGuard {
+    chat_id: String,
+    sender: Arc<tokio::sync::watch::Sender<bool>>,
+}
+
+impl GenerationGuard {
+    fn register(chat_id: &str) -> (Self, tokio::sync::watch::Receiver<bool>) {
+        let (sender, receiver) = tokio::sync::watch::channel(false);
+        let sender = Arc::new(sender);
+        active_generations().insert(chat_id.to_string(), Arc::clone(&sender));
+        (
+            Self {
+                chat_id: chat_id.to_string(),
+                sender,
+            },
+            receiver,
+        )
+    }
+
+    fn is_cancelled(&self) -> bool {
+        *self.sender.borrow()
+    }
+}
+
+impl Drop for GenerationGuard {
+    fn drop(&mut self) {
+        let same = active_generations()
+            .get(&self.chat_id)
+            .map(|entry| Arc::ptr_eq(entry.value(), &self.sender))
+            .unwrap_or(false);
+        if same {
+            active_generations().remove(&self.chat_id);
+        }
+    }
+}
+
+/// Signals the running generation for `chat_id` to stop. Returns true when a
+/// running request existed. Idempotent when nothing is running.
+pub fn request_stop(chat_id: &str) -> bool {
+    if let Some(entry) = active_generations().get(chat_id) {
+        entry.value().send_replace(true);
+        true
+    } else {
+        false
+    }
+}
+
+async fn wait_for_cancel(receiver: &mut tokio::sync::watch::Receiver<bool>) {
+    loop {
+        if *receiver.borrow() {
+            return;
+        }
+        if receiver.changed().await.is_err() {
+            // The sender was dropped; cancellation is no longer possible.
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Budget helpers (shared with routes)
 // ---------------------------------------------------------------------------
 
@@ -652,6 +725,70 @@ struct LoadedState {
     user_created_at: String,
 }
 
+/// Finishes a stopped request: records a short assistant marker, returns any
+/// proposals created so far and the current budget so the UI can settle.
+async fn cancelled_response(
+    db: &Arc<DbManager>,
+    cfg: &AiConfig,
+    username: &str,
+    chat_id: &str,
+    started_at: &str,
+    turn_usage: &Usage,
+) -> Result<Value, AgentError> {
+    let content = "Generation stopped by user.";
+    let created_at = super::tools::now_iso();
+    let msg_id = insert_message(
+        db,
+        NewMessage {
+            chat_id,
+            role: "assistant",
+            content,
+            tool_calls_json: None,
+            tool_call_id: None,
+            name: None,
+            tokens_in: 0,
+            tokens_out: 0,
+            cached_tokens: 0,
+        },
+        Some(created_at.clone()),
+    )
+    .await?;
+
+    let db_d = Arc::clone(db);
+    let username_d = username.to_string();
+    let chat_id_d = chat_id.to_string();
+    let since = started_at.to_string();
+    let proposals_list = tokio::task::spawn_blocking(move || -> Result<Vec<Value>, String> {
+        let conn = db_d
+            .get_system_conn()
+            .map_err(|e| format!("database error: {}", e))?;
+        proposals::list_proposals_since(&conn, &username_d, &chat_id_d, &since)
+    })
+    .await
+    .map_err(|e| AgentError::Internal(format!("database task failed: {}", e)))?
+    .map_err(AgentError::Internal)?;
+
+    let budget = current_budget(db, cfg).await;
+    Ok(json!({
+        "cancelled": true,
+        "message": {
+            "id": msg_id,
+            "role": "assistant",
+            "content": content,
+            "created_at": created_at,
+        },
+        "proposals": proposals_list,
+        "usage": {
+            "prompt_tokens": turn_usage.prompt_tokens,
+            "completion_tokens": turn_usage.completion_tokens,
+            "cached_tokens": turn_usage.cached_tokens,
+            "cache_creation_tokens": turn_usage.cache_creation_tokens,
+            "total_tokens": turn_usage.total_tokens(),
+        },
+        "budget": budget,
+    }))
+}
+
 pub async fn send_message(db: Arc<DbManager>, req: SendRequest) -> Result<Value, AgentError> {
     let content = req.content.trim().to_string();
     if content.is_empty() {
@@ -667,6 +804,7 @@ pub async fn send_message(db: Arc<DbManager>, req: SendRequest) -> Result<Value,
 
     let lock = chat_lock(&req.chat_id);
     let _guard = lock.lock().await;
+    let (generation, mut cancel_rx) = GenerationGuard::register(&req.chat_id);
 
     // --- Phase A: validate, persist user message, load history -------------
     let db_a = Arc::clone(&db);
@@ -837,6 +975,19 @@ pub async fn send_message(db: Arc<DbManager>, req: SendRequest) -> Result<Value,
         user_created_at,
     } = loaded;
 
+    let mut turn_usage = Usage::default();
+    if generation.is_cancelled() {
+        return cancelled_response(
+            &db,
+            &cfg,
+            &req.username,
+            &req.chat_id,
+            &user_created_at,
+            &turn_usage,
+        )
+        .await;
+    }
+
     // --- Phase B: build provider context, compact if necessary -------------
     let tools = tools::tool_defs();
     let system_text = context::system_prompt(&cfg);
@@ -845,16 +996,29 @@ pub async fn send_message(db: Arc<DbManager>, req: SendRequest) -> Result<Value,
     let should_compact = context::estimate_messages_tokens(&messages, &tools) > threshold
         || history.len() > cfg.max_history_messages as usize;
     if should_compact {
-        let compacted = compact_history(
-            &db,
-            &cfg,
-            &api_key,
-            &req.username,
-            &req.chat_id,
-            &mut summary,
-            &mut history,
-        )
-        .await?;
+        let compacted = tokio::select! {
+            biased;
+            _ = wait_for_cancel(&mut cancel_rx) => {
+                return cancelled_response(
+                    &db,
+                    &cfg,
+                    &req.username,
+                    &req.chat_id,
+                    &user_created_at,
+                    &turn_usage,
+                )
+                .await;
+            }
+            res = compact_history(
+                &db,
+                &cfg,
+                &api_key,
+                &req.username,
+                &req.chat_id,
+                &mut summary,
+                &mut history,
+            ) => res?,
+        };
         if compacted {
             messages = build_provider_messages(&system_text, summary.as_deref(), &history);
         }
@@ -876,13 +1040,23 @@ pub async fn send_message(db: Arc<DbManager>, req: SendRequest) -> Result<Value,
     };
 
     // --- Phase C: provider tool loop ---------------------------------------
-    let mut turn_usage = Usage::default();
     let mut final_message: Option<Value> = None;
     let max_rounds = cfg.max_tool_rounds as u32;
     let chat_id = req.chat_id.clone();
     let username = req.username.clone();
 
     for round in 0..=max_rounds {
+        if generation.is_cancelled() {
+            return cancelled_response(
+                &db,
+                &cfg,
+                &username,
+                &chat_id,
+                &user_created_at,
+                &turn_usage,
+            )
+            .await;
+        }
         check_budget(&db, &cfg).await?;
         let allow_tools = round < max_rounds;
         let round_tools: Vec<ToolDef> = if allow_tools { tools.clone() } else { Vec::new() };
@@ -893,16 +1067,29 @@ pub async fn send_message(db: Arc<DbManager>, req: SendRequest) -> Result<Value,
                 "[System note: the tool-call budget for this turn is exhausted. Do not call any tools and do not write tool-call markup such as XML tags or JSON objects for tools. Reply to the user in plain text: summarize what you checked, list any proposals already created (they wait for Accept in the UI), and state what remains to be done.]".to_string(),
             ));
         }
-        let result = provider::complete(
-            &cfg,
-            &api_key,
-            &username,
-            &chat_id,
-            &messages,
-            &round_tools,
-            None,
-        )
-        .await;
+        let result = tokio::select! {
+            biased;
+            _ = wait_for_cancel(&mut cancel_rx) => {
+                return cancelled_response(
+                    &db,
+                    &cfg,
+                    &username,
+                    &chat_id,
+                    &user_created_at,
+                    &turn_usage,
+                )
+                .await;
+            }
+            res = provider::complete(
+                &cfg,
+                &api_key,
+                &username,
+                &chat_id,
+                &messages,
+                &round_tools,
+                None,
+            ) => res,
+        };
         match result {
             Ok(resp) => {
                 turn_usage.add(&resp.usage);
@@ -940,7 +1127,42 @@ pub async fn send_message(db: Arc<DbManager>, req: SendRequest) -> Result<Value,
                         content: resp.content.clone(),
                         tool_calls: resp.tool_calls.clone(),
                     });
-                    for call in &resp.tool_calls {
+                    for (idx, call) in resp.tool_calls.iter().enumerate() {
+                        if generation.is_cancelled() {
+                            // Keep the stored tool-call round structurally valid for
+                            // the next request by answering the remaining calls.
+                            for remaining in &resp.tool_calls[idx..] {
+                                let stub = tools::tool_result_string(&json!({
+                                    "cancelled": true,
+                                    "error": "generation stopped by user"
+                                }));
+                                insert_message(
+                                    &db,
+                                    NewMessage {
+                                        chat_id: &chat_id,
+                                        role: "tool",
+                                        content: &stub,
+                                        tool_calls_json: None,
+                                        tool_call_id: Some(&remaining.id),
+                                        name: Some(&remaining.name),
+                                        tokens_in: 0,
+                                        tokens_out: 0,
+                                        cached_tokens: 0,
+                                    },
+                                    None,
+                                )
+                                .await?;
+                            }
+                            return cancelled_response(
+                                &db,
+                                &cfg,
+                                &username,
+                                &chat_id,
+                                &user_created_at,
+                                &turn_usage,
+                            )
+                            .await;
+                        }
                         let tool_value = tools::execute(&tool_ctx, call).await;
                         let tool_text = tools::tool_result_string(&tool_value);
                         insert_message(
