@@ -5,28 +5,30 @@ export async function api(url, options = {}) {
         const res = await fetch(url, {
             ...options,
             credentials: 'same-origin',
-            headers: { 
+            headers: {
                 'Content-Type': 'application/json',
                 'X-FortenLog-Request': 'true',
-                ...options.headers 
+                ...options.headers
             },
         });
+        const parseBody = (text) => {
+            if (!text) return null;
+            try { return JSON.parse(text); } catch { return text; }
+        };
         if (!res.ok) {
-            if (res.status === 401) {
-                if (url.includes('/api/system/login')) {
-                    const text = await res.text();
-                    return { status: res.status, data: text ? JSON.parse(text) : { success: false, error: 'Unauthorized' } };
-                }
+            const text = await res.text();
+            const parsed = parseBody(text);
+            const error = (parsed && typeof parsed === 'object' && (parsed.error || parsed.message)) || (typeof parsed === 'string' ? parsed : '') || 'Request failed';
+            if (res.status === 401 && !url.includes('/api/system/login') && !url.includes('/api/system/me')) {
                 localStorage.removeItem('logged_in');
                 window.location.reload();
             }
-            const text = await res.text();
-            return { status: res.status, data: null, error: text || 'Request failed' };
+            return { status: res.status, data: parsed, error };
         }
         const text = await res.text();
-        return { 
-            status: res.status, 
-            data: text ? JSON.parse(text) : {} 
+        return {
+            status: res.status,
+            data: parseBody(text) ?? {}
         };
     } catch (e) {
         console.warn(`API Failed: ${url}`, e);
@@ -69,7 +71,7 @@ export async function refreshData() {
         store.currentUser && store.currentUser.is_admin ? api('/api/settings/audit') : Promise.resolve({ data: [] }),
         store.currentUser && store.currentUser.is_admin ? api('/api/system/settings') : Promise.resolve({ data: {} })
     ]);
-    
+
     updateStore({
         stats: statsRes.data || { issues: [] },
         monitors: monitorsRes.data || [],
@@ -83,22 +85,26 @@ export async function refreshData() {
 export async function resolveIssue(id) {
     const issue = (store.stats.issues || []).find(i => i.id === id);
     const projectId = issue ? issue.project_id : (store.currentProjectId || 'all');
-    await api(`/api/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(encodeURIComponent(id))}/resolve`, { method: 'POST' });
+    return api(`/api/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(id)}/resolve`, { method: 'POST' });
 }
 
 export async function deleteProject(id) {
-    await api(`/api/settings/projects/${id}`, { method: 'DELETE' });
-    await refreshData();
+    const res = await api(`/api/settings/projects/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (res.status >= 200 && res.status < 300) {
+        await refreshData();
+        return { success: true, status: res.status };
+    }
+    return { success: false, status: res.status, error: res.error };
 }
 
 export async function createProject(payload) {
-    const res = await api('/api/settings/projects', { 
-        method: 'POST', 
-        body: JSON.stringify(payload) 
+    const res = await api('/api/settings/projects', {
+        method: 'POST',
+        body: JSON.stringify(payload)
     });
     if (res.status === 200) {
         await refreshData();
         return { success: true };
     }
-    return { success: false, status: res.status };
+    return { success: false, status: res.status, error: res.error };
 }

@@ -10,9 +10,7 @@ export const store = {
     storage: null,
     projects: [],
     auditLogs: [],
-    users: [
-        { id: '1', name: 'Admin', role: 'owner', email: 'admin@example.com' }
-    ],
+    users: [],
     currentUser: null,
     currentProjectId: 'all',
     currentPath: 'issues',

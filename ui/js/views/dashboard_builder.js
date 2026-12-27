@@ -1,4 +1,5 @@
 import { api } from '../api.js';
+import { store } from '../store.js';
 import { escapeHtml, escapeAttr } from '../utils.js';
 import { buildWidgetDOM } from './dashboard/WidgetDOM.js';
 import { configureWidgetModal } from './dashboard/WidgetModal.js';
@@ -56,7 +57,8 @@ export async function renderDashboardBuilder() {
     try {
         const saved = localStorage.getItem('fortenlog_current_widgets');
         if (saved) {
-            widgets = JSON.parse(saved);
+            const parsed = JSON.parse(saved);
+            widgets = Array.isArray(parsed) ? parsed : [];
         }
     } catch (e) {
         console.error('Failed to load saved widgets from localStorage:', e);
@@ -64,8 +66,12 @@ export async function renderDashboardBuilder() {
 
     const fetchProjects = async () => {
         try {
-            const { data } = await api('/api/settings/projects');
-            projectsList = data || [];
+            const res = await api('/api/settings/projects');
+            if (res.status !== 200) {
+                console.error('Failed to load projects', res.error);
+                return;
+            }
+            projectsList = Array.isArray(res.data) ? res.data : [];
             selectProject.innerHTML = '<option value="">-- Select Project --</option>' +
                 projectsList.map(p => `<option value="${escapeAttr(p.id)}">${escapeHtml(p.name)}</option>`).join('');
             
@@ -77,7 +83,10 @@ export async function renderDashboardBuilder() {
             };
 
             if (projectsList.length > 0) {
-                selectProject.value = projectsList[0].id;
+                const preferred = store.currentProjectId && projectsList.some(p => p.id === store.currentProjectId)
+                    ? store.currentProjectId
+                    : projectsList[0].id;
+                selectProject.value = preferred;
                 await loadDashboards();
                 await renderAllWidgets();
             }
@@ -89,8 +98,12 @@ export async function renderDashboardBuilder() {
     const loadDashboards = async () => {
         try {
             const projectId = selectProject.value || 'all';
-            const { data: list } = await api(`/api/dashboards?project_id=${encodeURIComponent(projectId)}`);
-            const safeList = list || [];
+            const res = await api(`/api/dashboards?project_id=${encodeURIComponent(projectId)}`);
+            if (res.status !== 200) {
+                console.error('Failed to load dashboards', res.error);
+                return;
+            }
+            const safeList = Array.isArray(res.data) ? res.data : [];
             selectDashboard.innerHTML = '<option value="">-- Load Dashboard --</option>' + 
                 safeList.map(d => `<option value="${escapeAttr(d.id)}">${escapeHtml(d.name)}</option>`).join('');
             
@@ -104,7 +117,7 @@ export async function renderDashboardBuilder() {
                 }
                 currentDashboardId = id;
                 const dash = safeList.find(d => d.id === id);
-                widgets = dash ? (dash.config || []) : [];
+                widgets = dash && Array.isArray(dash.config) ? dash.config : [];
                 await renderAllWidgets();
             };
         } catch (e) {
@@ -113,11 +126,11 @@ export async function renderDashboardBuilder() {
     };
 
     const saveDashboard = async () => {
-        const name = prompt('Dashboard Name:', 'My Analytics Dashboard');
+        const name = (prompt('Dashboard Name:', 'My Analytics Dashboard') || '').trim();
         if (!name) return;
         
         try {
-            await api('/api/dashboards', {
+            const res = await api('/api/dashboards', {
                 method: 'POST',
                 body: JSON.stringify({
                     id: currentDashboardId || undefined,
@@ -126,6 +139,11 @@ export async function renderDashboardBuilder() {
                     config: widgets
                 })
             });
+            if (res.status !== 200 && res.status !== 201) {
+                alert(`Failed to save dashboard${res.error ? `: ${res.error}` : ''}`);
+                return;
+            }
+            if (res.data && res.data.id) currentDashboardId = res.data.id;
             alert('Dashboard successfully saved!');
             await loadDashboards();
         } catch (e) {
@@ -198,10 +216,6 @@ export async function renderDashboardBuilder() {
         document.getElementById('json-import-modal').style.display = 'flex';
     };
 
-    selectProject.onchange = async () => {
-        await renderAllWidgets();
-    };
-
     document.getElementById('btn-add-widget').onclick = addWidget;
     document.getElementById('btn-save-dashboard').onclick = saveDashboard;
 
@@ -218,10 +232,22 @@ export async function renderDashboardBuilder() {
         try {
             const val = document.getElementById('json-import-textarea').value;
             const parsed = JSON.parse(val);
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                throw new Error('Widget must be a JSON object');
+            }
+            if (typeof parsed.title !== 'string' || !parsed.title.trim()) {
+                throw new Error('Widget title is required');
+            }
+            if (typeof parsed.table !== 'string' || !parsed.table.trim()) {
+                throw new Error('Widget table is required');
+            }
+            if (typeof parsed.metric !== 'string' || !parsed.metric.trim()) {
+                throw new Error('Widget metric is required');
+            }
             if (!parsed.projectId) {
                 parsed.projectId = selectProject.value || (projectsList[0] ? projectsList[0].id : '');
             }
-            if (!parsed.filters) parsed.filters = [];
+            if (!Array.isArray(parsed.filters)) parsed.filters = [];
             
             if (editingJsonIndex !== null) {
                 widgets[editingJsonIndex] = parsed;

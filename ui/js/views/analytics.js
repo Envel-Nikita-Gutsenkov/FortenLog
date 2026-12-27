@@ -4,6 +4,7 @@ import { escapeHtml, escapeAttr } from '../utils.js';
 
 export function renderAnalytics(container) {
     const stats = store.stats || {};
+    const softwareVersion = (store.systemSettings && store.systemSettings._software_version) || 'CORE';
     
     container.innerHTML = `
         <div>
@@ -13,8 +14,8 @@ export function renderAnalytics(container) {
                     <p style="color: var(--text-secondary); font-size: 14px;">Real-time telemetry for <b style="color: var(--accent); font-weight: 800;">${escapeHtml(store.projects.find(p => p.id === store.currentProjectId)?.name || 'All Projects')}</b></p>
                 </div>
                 <div style="display: flex; gap: 12px; margin-bottom: 5px;">
-                    <span class="tag-badge" style="padding: 6px 14px; background: rgba(0, 184, 148, 0.1); color: #00b894;">● SYSTEM_ONLINE</span>
-                    <span class="tag-badge" style="padding: 6px 14px;">V2.4.0_CORE</span>
+                    <span class="tag-badge" style="padding: 6px 14px; background: rgba(0, 184, 148, 0.1); color: #00b894;">● TELEMETRY ACTIVE</span>
+                    <span class="tag-badge" style="padding: 6px 14px;">v${escapeHtml(softwareVersion)}</span>
                 </div>
             </div>
             
@@ -59,7 +60,8 @@ export function renderAnalytics(container) {
                                     ${(() => {
                                         const releases = stats.releases || [];
                                         const totalSessions = releases.reduce((a, b) => a + (b.total_sessions || 0), 0) || 1;
-                                        const stabilityTarget = parseFloat(localStorage.getItem('fortenlog_stability_target')) || 98.0;
+                                        const serverTarget = store.systemSettings && store.systemSettings.stability_target;
+                                        const stabilityTarget = parseFloat(serverTarget) || parseFloat(localStorage.getItem('fortenlog_stability_target')) || 98.0;
 
                                         return releases.map(r => {
                                             const adoption = Math.round(((r.total_sessions || 0) / totalSessions) * 100);
@@ -122,21 +124,6 @@ export function renderAnalytics(container) {
     `;
 }
 
-
-function renderBars(data) {
-    if (!data || data.length === 0) return '<div style="flex:1; text-align:center; color:var(--text-secondary);">No data</div>';
-    const max = Math.max(...data.map(x => x.count)) || 1;
-    return data.map(d => {
-        const h = (d.count / max) * 180;
-        return `
-            <div style="flex: 1; display: flex; flex-direction: column; align-items: center; gap: 10px;">
-                <div style="font-size: 11px; font-weight: 800;">${d.count}</div>
-                <div style="width: 100%; height: ${h}px; background: linear-gradient(0deg, var(--accent), #a29bfe); border-radius: 4px 4px 0 0; transition: height 0.5s ease; box-shadow: 0 4px 12px rgba(108, 92, 231, 0.2);"></div>
-                <div style="font-size: 10px; color: var(--text-secondary); text-align: center; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; width: 100%;" title="${escapeAttr(d.name)}">${escapeHtml(d.name)}</div>
-            </div>
-        `;
-    }).join('');
-}
 
 function renderProgressBars(data) {
     if (!data || data.length === 0) return '<div style="color:var(--text-secondary);">No data</div>';

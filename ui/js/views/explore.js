@@ -175,9 +175,16 @@ export async function renderExplore(container) {
         });
 
         try {
-            const { data } = await api(`/api/explorer/query?${params.toString()}`);
-            const events = data?.events || [];
-            const total = data?.total || 0;
+            const res = await api(`/api/explorer/query?${params.toString()}`);
+            if (res.status !== 200) {
+                tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; padding: 60px; color: var(--error);">Query failed: ${escapeHtml(res.error || 'Unknown error')}</td></tr>`;
+                pagInfo.innerText = 'Showing 0-0 of 0 events';
+                pagButtons.innerHTML = '';
+                return;
+            }
+            const data = res.data || {};
+            const events = Array.isArray(data.events) ? data.events : [];
+            const total = Number(data.total) || 0;
 
             exploreEventsCache = events;
 
@@ -336,7 +343,7 @@ window.bulkDeleteSelectedEvents = async () => {
             );
             const results = await Promise.all(promises);
             results.forEach(res => {
-                if (res === 200 || res.status === 200 || (res && !res.error)) successCount++;
+                if (res && (res.status === 200 || res.status === 204)) successCount++;
                 else failCount++;
             });
         }
@@ -412,9 +419,13 @@ window.openEventDetailsModal = async (eventId) => {
 
     // 2. Fetch the fully decompressed raw payload asynchronously
     try {
-        const { data: fullEvent } = await api(`/api/projects/${encodeURIComponent(e.project_id)}/issues/none/events/${encodeURIComponent(e.id)}`);
+        const res = await api(`/api/projects/${encodeURIComponent(e.project_id)}/issues/none/events/${encodeURIComponent(e.id)}`);
         const modalContainer = document.getElementById('event-modal-content');
         if (!modalContainer) return; // Modal was closed before loading completed
+        if (res.status !== 200 || !res.data || res.data.error) {
+            throw new Error(res.error || res.data?.error || 'Event not found');
+        }
+        const fullEvent = res.data;
 
         // Merge fullEvent data with the cached event metadata
         const mergedEvent = { ...e, ...fullEvent };

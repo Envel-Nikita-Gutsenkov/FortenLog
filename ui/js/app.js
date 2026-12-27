@@ -134,6 +134,10 @@ function setupGlobalListeners() {
             const action = actionEl.dataset.action;
             if (action === 'logout') {
                 e.preventDefault();
+                if (window.autoRefreshInterval) {
+                    clearInterval(window.autoRefreshInterval);
+                    window.autoRefreshInterval = null;
+                }
                 Promise.resolve(auth.logout()).catch(err => console.error('[Logout]', err));
                 return;
             }
@@ -757,7 +761,7 @@ function renderLogin() {
                 <div style="display: flex; flex-direction: column; gap: 18px; text-align: left;">
                     <div>
                         <label style="font-size: 11px; font-weight: 800; color: rgba(255,255,255,0.6); margin-bottom: 8px; display: block; letter-spacing: 0.5px;">USERNAME</label>
-                        <input type="text" id="login-user" class="login-input" placeholder="admin">
+                        <input type="text" id="login-user" class="login-input" placeholder="username">
                     </div>
                     <div>
                         <label style="font-size: 11px; font-weight: 800; color: rgba(255,255,255,0.6); margin-bottom: 8px; display: block; letter-spacing: 0.5px;">PASSWORD</label>
@@ -769,7 +773,7 @@ function renderLogin() {
                     </div>
                     <div id="login-error" style="color: #ff4757; font-size: 13px; font-weight: 600; text-align: center; display: none; padding: 10px; background: rgba(255, 71, 87, 0.1); border-radius: 8px; border: 1px solid rgba(255, 71, 87, 0.2);">Invalid credentials</div>
                 </div>
-                <div style="margin-top: 40px; font-size: 11px; font-weight: 600; color: rgba(255,255,255,0.3); letter-spacing: 0.5px;">ENTERPRISE TELEMETRY INFRASTRUCTURE &bull; v0.2.0</div>
+                <div style="margin-top: 40px; font-size: 11px; font-weight: 600; color: rgba(255,255,255,0.3); letter-spacing: 0.5px;">TELEMETRY INFRASTRUCTURE</div>
             </div>
         </div>
     `;
@@ -801,8 +805,8 @@ function renderLogin() {
             });
             const rcr = apiRes.data;
 
-            if (!rcr || !rcr.publicKey) {
-                throw new Error(apiRes.error || 'Failed to start WebAuthn login');
+            if (apiRes.status !== 200 || !rcr || !rcr.publicKey) {
+                throw new Error(apiRes.error || (rcr && rcr.error) || 'Failed to start WebAuthn login');
             }
 
             // Convert base64 fields to buffers
@@ -831,9 +835,21 @@ function renderLogin() {
                 body: JSON.stringify(response)
             });
 
-            if (res && res.data && res.data.success) {
+            if (res && res.status === 200 && res.data && res.data.success) {
                 localStorage.setItem('logged_in', 'true');
+                if (res.data.password_change_required) {
+                    localStorage.setItem('password_change_required', 'true');
+                }
                 window.location.reload();
+            } else {
+                const message = (res && res.data && res.data.error) || (res && res.error) || 'Passkey authentication failed';
+                const errorEl = document.getElementById('login-error');
+                if (errorEl) {
+                    errorEl.innerText = message;
+                    errorEl.style.display = 'block';
+                } else {
+                    alert(message);
+                }
             }
         } catch (e) {
             console.error('WebAuthn login failed', e);
@@ -1127,7 +1143,11 @@ window.resolveIssue = async (id) => {
     if (confirm('Mark this issue as resolved?')) {
         const issue = (store.stats.issues || []).find(i => i.id === id);
         const projectId = issue ? issue.project_id : (store.currentProjectId || 'all');
-        await api(`/api/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(id)}/resolve`, { method: 'POST' });
+        const res = await api(`/api/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(id)}/resolve`, { method: 'POST' });
+        if (res.status !== 200) {
+            alert(`Failed to resolve issue${res.error ? `: ${res.error}` : ''}`);
+            return;
+        }
         await refreshData();
         window.navigate('issues');
     }
@@ -1136,8 +1156,12 @@ window.resolveIssue = async (id) => {
 window.showAffectedUsers = async (id) => {
     const issue = (store.stats.issues || []).find(i => i.id === id);
     const projectId = issue ? issue.project_id : (store.currentProjectId || 'all');
-    const { data: users } = await api(`/api/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(id)}/users`);
-    if (!users) return alert('Failed to load affected users.');
+    const res = await api(`/api/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(id)}/users`);
+    if (res.status !== 200 || !Array.isArray(res.data)) {
+        return alert(`Failed to load affected users${res.error ? `: ${res.error}` : ''}.`);
+    }
+    const users = res.data;
+    if (users.length === 0) return alert('No affected users recorded for this issue.');
 
     const formatDateTime = (value) => {
         const d = new Date(value);

@@ -1,10 +1,16 @@
 //! Custom dashboard metrics API.
 //!
-//! * `POST /api/dashboard/metric` — executes one metric from [`metrics_engine`]
-//!   for a project with period, granularity and OS/version filters.
-//! * `GET /api/dashboard/metrics/catalog` — returns metric definitions
-//!   (localized titles, descriptions and formulas for `lang=ru|en`) plus
-//!   available filter values.
+//! * `POST /api/dashboard/metric` — executes one metric from a project's
+//!   dashboard config for a project with period, granularity and OS/version
+//!   filters.
+//! * `GET /api/dashboard/metrics/catalog` — returns the configured metric
+//!   definitions (localized titles, descriptions and formulas for `lang=ru|en`)
+//!   plus available filter values.
+//! * `GET/POST /api/dashboard/metrics/config` — reads and stores the
+//!   product-agnostic metric configuration for a project.
+//!
+//! Nothing in this file knows about a specific product: the metric config is
+//! plain JSON stored per project.
 
 use axum::{extract::{Query, State}, http::StatusCode, Json};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
@@ -18,15 +24,15 @@ use tokio::task;
 
 use crate::handlers::ingest::AppState;
 use super::metrics_engine::{
-    evaluate, find_def, localized_text, normalize_os_name, parse_posthog_version, parse_ram_bytes,
-    parse_sentry_version, section_label, DashboardFilters, Dataset, EventKind, Granularity, Lang,
-    MetricParams, TelemetryEvent, METRICS, SECTION_DOWNLOADS, SECTION_STABILITY, SECTION_TECH,
-    SECTION_USERS, SECTION_VERSIONS,
+    evaluate, localized_metric, normalize_os_name, parse_posthog_version, parse_ram_bytes,
+    parse_sentry_version, validate_config, DashboardConfig, DashboardFilters, Dataset, EventKind,
+    Granularity, Lang, LoadSettings, MetricParams, TelemetryEvent,
 };
 
 #[derive(Deserialize, Debug, Clone, Default)]
 pub struct ApiFilters {
-    pub launcher_version: Option<String>,
+    #[serde(alias = "launcher_version")]
+    pub version: Option<String>,
     pub os: Option<String>,
 }
 
@@ -40,12 +46,26 @@ pub struct MetricQueryRequest {
     #[serde(default)]
     pub filters: Option<ApiFilters>,
     pub lang: Option<String>,
+    /// Optional inline config override (e.g. preview before saving).
+    #[serde(default)]
+    pub config: Option<Value>,
 }
 
 #[derive(Deserialize, Debug, Clone, Default)]
 pub struct CatalogParams {
     pub project_id: Option<String>,
     pub lang: Option<String>,
+}
+
+#[derive(Deserialize, Debug, Clone, Default)]
+pub struct MetricConfigParams {
+    pub project_id: Option<String>,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+pub struct SaveMetricConfigRequest {
+    pub project_id: String,
+    pub config: Value,
 }
 
 // ---------------------------------------------------------------------------
@@ -61,11 +81,15 @@ static DATASET_CACHE: OnceLock<Mutex<HashMap<String, CacheEntry>>> = OnceLock::n
 const CACHE_TTL: Duration = Duration::from_secs(20);
 const CACHE_MAX_ENTRIES: usize = 32;
 
-fn cache_get(project_id: &str, from: NaiveDate, to: NaiveDate) -> Option<Arc<Dataset>> {
-    let key = format!("{}|{}|{}", project_id, from, to);
+fn cache_key(project_id: &str, from: NaiveDate, to: NaiveDate, settings: &LoadSettings) -> String {
+    let settings_key = serde_json::to_string(settings).unwrap_or_default();
+    format!("{}|{}|{}|{}", project_id, from, to, settings_key)
+}
+
+fn cache_get(key: &str) -> Option<Arc<Dataset>> {
     let mutex = DATASET_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let map = mutex.lock().ok()?;
-    let entry = map.get(&key)?;
+    let entry = map.get(key)?;
     if entry.loaded_at.elapsed() <= CACHE_TTL {
         Some(Arc::clone(&entry.dataset))
     } else {
@@ -73,8 +97,7 @@ fn cache_get(project_id: &str, from: NaiveDate, to: NaiveDate) -> Option<Arc<Dat
     }
 }
 
-fn cache_put(project_id: &str, from: NaiveDate, to: NaiveDate, dataset: Arc<Dataset>) {
-    let key = format!("{}|{}|{}", project_id, from, to);
+fn cache_put(key: String, dataset: Arc<Dataset>) {
     let mutex = DATASET_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(mut map) = mutex.lock() {
         if map.len() >= CACHE_MAX_ENTRIES {
@@ -82,6 +105,32 @@ fn cache_put(project_id: &str, from: NaiveDate, to: NaiveDate, dataset: Arc<Data
         }
         map.insert(key, CacheEntry { loaded_at: Instant::now(), dataset });
     }
+}
+
+// ---------------------------------------------------------------------------
+// Config persistence
+// ---------------------------------------------------------------------------
+
+fn parse_config_value(value: &Value) -> Result<DashboardConfig, String> {
+    let config: DashboardConfig =
+        serde_json::from_value(value.clone()).map_err(|e| format!("invalid config: {}", e))?;
+    validate_config(&config)?;
+    Ok(config)
+}
+
+fn load_config_from_conn(conn: &Connection, project_id: &str) -> Result<DashboardConfig, String> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT config FROM project_metric_configs WHERE project_id = ?1",
+            [project_id],
+            |row| row.get(0),
+        )
+        .ok();
+    let Some(raw) = raw else {
+        return Ok(DashboardConfig::default());
+    };
+    let value: Value = serde_json::from_str(&raw).map_err(|e| format!("invalid stored config: {}", e))?;
+    parse_config_value(&value)
 }
 
 // ---------------------------------------------------------------------------
@@ -161,6 +210,26 @@ fn set_field(props: &Map<String, Value>, key: &str) -> Option<String> {
         .map(|s| s.to_string())
 }
 
+/// First non-empty string property among the configured candidate keys
+/// (direct property first, then `$set` person properties).
+fn first_string_prop(props: &Map<String, Value>, keys: &[String]) -> Option<String> {
+    for key in keys {
+        if let Some(v) = string_field(props, key) {
+            return Some(v);
+        }
+    }
+    for key in keys {
+        if let Some(v) = set_field(props, key) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn first_ram_prop(props: &Map<String, Value>, keys: &[String]) -> Option<i64> {
+    keys.iter().find_map(|key| props.get(key).and_then(parse_ram_bytes))
+}
+
 // ---------------------------------------------------------------------------
 // Loading
 // ---------------------------------------------------------------------------
@@ -208,6 +277,7 @@ fn load_dataset(
     range: &RangeInfo,
     from: NaiveDate,
     to: NaiveDate,
+    settings: &LoadSettings,
 ) -> Result<Dataset, StatusCode> {
     let first_seen = load_first_seen(conn);
 
@@ -215,8 +285,7 @@ fn load_dataset(
         .prepare(
             "SELECT e.timestamp, e.event_type, e.hwid, e.os, e.release_version, e.title, e.payload_hash, p.data \
              FROM events e LEFT JOIN payloads p ON e.payload_hash = p.hash \
-             WHERE (substr(e.timestamp, 1, 10) >= ?1 AND substr(e.timestamp, 1, 10) <= ?2) \
-                OR (e.event_type = 'posthog' AND e.title IN ('Launcher Loaded', 'Launcher First Launch', 'Launcher Updated')) \
+             WHERE substr(e.timestamp, 1, 10) >= ?1 AND substr(e.timestamp, 1, 10) <= ?2 \
              ORDER BY e.timestamp",
         )
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -259,13 +328,13 @@ fn load_dataset(
         let (kind, name, props, os, version, arch, ram_bytes, os_version) = if is_sentry {
             let (os_ver, sentry_arch, sentry_ram) = payload
                 .as_ref()
-                .map(|p| extract_sentry_context(p))
+                .map(extract_sentry_context)
                 .unwrap_or((None, None, None));
-            let title = row.title.clone().unwrap_or_else(|| "Ошибка без описания".to_string());
-            let name = title.lines().next().unwrap_or("Ошибка").trim().to_string();
+            let title = row.title.clone().unwrap_or_else(|| "unknown".to_string());
+            let name = title.lines().next().unwrap_or("unknown").trim().to_string();
             (
                 EventKind::Sentry,
-                name,
+                if name.is_empty() { "unknown".to_string() } else { name },
                 Map::new(),
                 normalize_os_name(row.os.as_deref()),
                 parse_sentry_version(row.release_version.as_deref()),
@@ -287,13 +356,13 @@ fn load_dataset(
                 .filter(|s| !s.is_empty())
                 .map(|s| s.to_string())
                 .or_else(|| row.title.clone())
-                .unwrap_or_else(|| "Без названия".to_string());
+                .unwrap_or_else(|| "unknown".to_string());
 
-            let os_raw = string_field(&props, "$os").or_else(|| row.os.clone());
-            // Event-level version is only trusted on version-carrying events.
-            let version = parse_posthog_version(&props);
-            let arch = string_field(&props, "os_arch").or_else(|| set_field(&props, "os_arch"));
-            let ram_bytes = props.get("ram_total").and_then(parse_ram_bytes);
+            let os_raw = first_string_prop(&props, &settings.os_props).or_else(|| row.os.clone());
+            let version = parse_posthog_version(&props, &settings.version_props);
+            let arch = first_string_prop(&props, &settings.arch_props);
+            let ram_bytes = first_ram_prop(&props, &settings.ram_props);
+            let os_version = first_string_prop(&props, &settings.os_version_props);
             (
                 EventKind::Posthog,
                 name,
@@ -302,7 +371,7 @@ fn load_dataset(
                 version,
                 arch,
                 ram_bytes,
-                None,
+                os_version,
             )
         };
 
@@ -420,6 +489,36 @@ struct RawRow {
     data: Option<Vec<u8>>,
 }
 
+/// Loads a cached dataset for the given period and metric settings.
+fn load_cached_dataset(
+    conn: &Connection,
+    project_id: &str,
+    range: &RangeInfo,
+    from: NaiveDate,
+    to: NaiveDate,
+    settings: &LoadSettings,
+) -> Result<Arc<Dataset>, StatusCode> {
+    let key = cache_key(project_id, from, to, settings);
+    if let Some(ds) = cache_get(&key) {
+        return Ok(ds);
+    }
+    let ds = Arc::new(load_dataset(conn, range, from, to, settings)?);
+    cache_put(key, Arc::clone(&ds));
+    Ok(ds)
+}
+
+fn project_exists(db: &Arc<crate::db::DbManager>, project_id: &str) -> Result<(), StatusCode> {
+    let conn = db.get_system_conn().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let exists: bool = conn
+        .query_row("SELECT 1 FROM projects WHERE id = ?1", [project_id], |_| Ok(true))
+        .unwrap_or(false);
+    if exists {
+        Ok(())
+    } else {
+        Err(StatusCode::NOT_FOUND)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Handlers
 // ---------------------------------------------------------------------------
@@ -432,22 +531,28 @@ pub async fn execute_metric_query(
     if !crate::handlers::auth::check_project_access(&state, &claims, &payload.project_id).await {
         return Err(StatusCode::FORBIDDEN);
     }
-    if find_def(&payload.metric).is_none() {
-        return Err(StatusCode::BAD_REQUEST);
-    }
 
     let project_id = payload.project_id.clone();
     let db = Arc::clone(&state.db_manager);
 
     let result = task::spawn_blocking(move || {
-        {
-            let conn = db.get_system_conn().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-            let exists: bool = conn
-                .query_row("SELECT 1 FROM projects WHERE id = ?1", [&project_id], |_| Ok(true))
-                .unwrap_or(false);
-            if !exists {
-                return Err(StatusCode::NOT_FOUND);
+        project_exists(&db, &project_id)?;
+
+        let config = match payload.config.clone() {
+            Some(value) => parse_config_value(&value).map_err(|e| {
+                tracing::warn!("Rejected inline metric config: {}", e);
+                StatusCode::BAD_REQUEST
+            })?,
+            None => {
+                let sys = db.get_system_conn().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                load_config_from_conn(&sys, &project_id).map_err(|e| {
+                    tracing::warn!("Invalid stored metric config for {}: {}", project_id, e);
+                    StatusCode::BAD_REQUEST
+                })?
             }
+        };
+        if config.find_metric(&payload.metric).is_none() {
+            return Err(StatusCode::BAD_REQUEST);
         }
 
         let pool = db.get_project_pool(&project_id).map_err(|_| StatusCode::NOT_FOUND)?;
@@ -470,14 +575,7 @@ pub async fn execute_metric_query(
             return Err(StatusCode::BAD_REQUEST);
         }
 
-        let dataset = match cache_get(&project_id, from, to) {
-            Some(ds) => ds,
-            None => {
-                let ds = Arc::new(load_dataset(&conn, &range, from, to)?);
-                cache_put(&project_id, from, to, Arc::clone(&ds));
-                ds
-            }
-        };
+        let dataset = load_cached_dataset(&conn, &project_id, &range, from, to, &config.settings)?;
 
         let filters = payload.filters.unwrap_or_default();
         let params = MetricParams {
@@ -485,13 +583,13 @@ pub async fn execute_metric_query(
             to,
             granularity: Granularity::parse(payload.granularity.as_deref()),
             filters: DashboardFilters {
-                launcher_version: filters.launcher_version.filter(|s| !s.trim().is_empty()),
+                version: filters.version.filter(|s| !s.trim().is_empty()),
                 os: filters.os.filter(|s| !s.trim().is_empty()),
             },
             lang: Lang::parse(payload.lang.as_deref()),
         };
 
-        let mut result = evaluate(&dataset, &payload.metric, &params)
+        let mut result = evaluate(&dataset, &config, &payload.metric, &params)
             .ok_or(StatusCode::BAD_REQUEST)?;
         if let Some(obj) = result.as_object_mut() {
             obj.insert("project_id".to_string(), json!(project_id));
@@ -522,15 +620,18 @@ pub async fn get_metrics_catalog(
 
     let db = Arc::clone(&state.db_manager);
     let result = task::spawn_blocking(move || {
-        {
-            let conn = db.get_system_conn().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-            let exists: bool = conn
-                .query_row("SELECT 1 FROM projects WHERE id = ?1", [&project_id], |_| Ok(true))
-                .unwrap_or(false);
-            if !exists {
-                return Err(StatusCode::NOT_FOUND);
+        project_exists(&db, &project_id)?;
+
+        let (config, config_valid, config_error) = {
+            let sys = db.get_system_conn().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            match load_config_from_conn(&sys, &project_id) {
+                Ok(cfg) => (cfg, true, None),
+                Err(err) => {
+                    tracing::warn!("Stored metric config for {} is invalid: {}", project_id, err);
+                    (DashboardConfig::default(), false, Some(err))
+                }
             }
-        }
+        };
 
         let pool = db.get_project_pool(&project_id).map_err(|_| StatusCode::NOT_FOUND)?;
         let conn = pool.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -539,22 +640,18 @@ pub async fn get_metrics_catalog(
         let from = range.min.unwrap_or(today);
         let to = range.max.unwrap_or(today);
 
-        let dataset = match cache_get(&project_id, from, to) {
-            Some(ds) => ds,
-            None => {
-                let ds = Arc::new(load_dataset(&conn, &range, from, to)?);
-                cache_put(&project_id, from, to, Arc::clone(&ds));
-                ds
-            }
-        };
+        let dataset = load_cached_dataset(&conn, &project_id, &range, from, to, &config.settings)?;
 
-        let metrics: Vec<Value> = METRICS
+        let metrics: Vec<Value> = config
+            .metrics
             .iter()
             .map(|m| {
-                let (title, description, formula) = localized_text(m, lang);
+                let (title, description, formula, section_title) =
+                    localized_metric(m, &config, lang);
                 json!({
                     "id": m.id,
-                    "section": section_label(m.section, lang),
+                    "section": section_title,
+                    "section_id": m.section,
                     "title": title,
                     "description": description,
                     "formula": formula,
@@ -565,17 +662,33 @@ pub async fn get_metrics_catalog(
             })
             .collect();
 
-        let sections: Vec<&'static str> = [SECTION_USERS, SECTION_VERSIONS, SECTION_STABILITY, SECTION_DOWNLOADS, SECTION_TECH]
-            .iter()
-            .map(|s| section_label(s, lang))
-            .collect();
+        let mut sections: Vec<Value> = Vec::new();
+        let mut seen_sections: HashSet<String> = HashSet::new();
+        for sec in &config.sections {
+            if seen_sections.insert(sec.id.clone()) {
+                sections.push(json!({
+                    "id": sec.id,
+                    "title": config.section_title(&sec.id, lang),
+                }));
+            }
+        }
+        for m in &config.metrics {
+            if seen_sections.insert(m.section.clone()) {
+                sections.push(json!({
+                    "id": m.section,
+                    "title": config.section_title(&m.section, lang),
+                }));
+            }
+        }
 
         Ok::<Value, StatusCode>(json!({
             "lang": lang.as_str(),
             "metrics": metrics,
             "sections": sections,
+            "config_valid": config_valid,
+            "config_error": config_error,
             "filters": {
-                "launcher_versions": dataset.available_versions(),
+                "versions": dataset.available_versions(),
                 "os": dataset.available_os(),
             },
             "data_range": {
@@ -588,4 +701,104 @@ pub async fn get_metrics_catalog(
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
 
     Ok(Json(result))
+}
+
+pub async fn get_metric_config(
+    State(state): State<Arc<AppState>>,
+    axum::Extension(claims): axum::Extension<crate::handlers::auth::Claims>,
+    Query(params): Query<MetricConfigParams>,
+) -> Result<Json<Value>, StatusCode> {
+    let project_id = params.project_id.unwrap_or_default();
+    if project_id.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if !crate::handlers::auth::check_project_access(&state, &claims, &project_id).await {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let db = Arc::clone(&state.db_manager);
+    let result = task::spawn_blocking(move || {
+        project_exists(&db, &project_id)?;
+        let sys = db.get_system_conn().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let raw: Option<String> = sys
+            .query_row(
+                "SELECT config FROM project_metric_configs WHERE project_id = ?1",
+                [&project_id],
+                |row| row.get(0),
+            )
+            .ok();
+        let (config, valid, error) = match raw {
+            Some(text) => match serde_json::from_str::<Value>(&text) {
+                Ok(value) => match parse_config_value(&value) {
+                    Ok(_cfg) => (value, true, None),
+                    Err(err) => (value, false, Some(err)),
+                },
+                Err(err) => (Value::Null, false, Some(format!("invalid stored config: {}", err))),
+            },
+            None => (json!({ "settings": {}, "sections": [], "metrics": [] }), true, None),
+        };
+        Ok::<Value, StatusCode>(json!({
+            "project_id": project_id,
+            "config": config,
+            "valid": valid,
+            "error": error,
+        }))
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
+    Ok(Json(result))
+}
+
+pub async fn save_metric_config(
+    State(state): State<Arc<AppState>>,
+    axum::Extension(claims): axum::Extension<crate::handlers::auth::Claims>,
+    Json(payload): Json<SaveMetricConfigRequest>,
+) -> Result<Json<Value>, StatusCode> {
+    if !claims.is_admin {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let project_id = payload.project_id.clone();
+    if project_id.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if !crate::handlers::auth::check_project_access(&state, &claims, &project_id).await {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let config = match parse_config_value(&payload.config) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            return Ok(Json(json!({ "success": false, "error": err })));
+        }
+    };
+    let config_value = match serde_json::to_value(&config) {
+        Ok(v) => v,
+        Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
+    };
+    let config_str = match serde_json::to_string(&config_value) {
+        Ok(s) => s,
+        Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
+    };
+
+    let db = Arc::clone(&state.db_manager);
+    let project_id_for_closure = project_id.clone();
+    task::spawn_blocking(move || {
+        let project_id = project_id_for_closure;
+        project_exists(&db, &project_id)?;
+        let sys = db.get_system_conn().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        sys.execute(
+            "INSERT INTO project_metric_configs (project_id, config, updated_at) \
+             VALUES (?1, ?2, CURRENT_TIMESTAMP) \
+             ON CONFLICT(project_id) DO UPDATE SET config = excluded.config, updated_at = CURRENT_TIMESTAMP",
+            rusqlite::params![&project_id, &config_str],
+        )
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        Ok::<StatusCode, StatusCode>(StatusCode::OK)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
+
+    Ok(Json(json!({
+        "success": true,
+        "project_id": project_id,
+        "metrics": config.metrics.len(),
+    })))
 }

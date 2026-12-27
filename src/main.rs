@@ -311,6 +311,7 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/dashboard/query", post(crate::handlers::dashboard::execute_custom_query))
         .route("/api/dashboard/metric", post(crate::handlers::dashboard::execute_metric_query))
         .route("/api/dashboard/metrics/catalog", get(crate::handlers::dashboard::get_metrics_catalog))
+        .route("/api/dashboard/metrics/config", get(crate::handlers::dashboard::get_metric_config).post(crate::handlers::dashboard::save_metric_config))
         .route("/api/dashboards", get(crate::handlers::dashboard::list_dashboards).post(crate::handlers::dashboard::save_dashboard))
         .route("/api/dashboards/:id", delete(crate::handlers::dashboard::delete_dashboard))
         .route("/api/projects/:project_id/issues/:id/resolve", post(resolve_issue))

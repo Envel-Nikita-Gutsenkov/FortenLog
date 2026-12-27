@@ -17,9 +17,19 @@ pub struct Monitor {
     pub url: String,
     pub interval_secs: i64,
     pub status: String,
+    #[serde(default)]
+    pub last_check: Option<String>,
+    #[serde(default)]
+    pub last_status_code: Option<i64>,
+    #[serde(default)]
+    pub avg_latency_ms: Option<f64>,
+    #[serde(default)]
+    pub uptime_percent_24h: Option<f64>,
+    #[serde(default)]
+    pub recent_logs: Vec<MonitorLog>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct MonitorLog {
     pub timestamp: String,
     pub latency_ms: i64,
@@ -76,25 +86,63 @@ pub async fn list_monitors(
                 interval_secs: row.get(3)?,
                 status: row.get(4)?,
                 project_id: row.get(5)?,
+                last_check: None,
+                last_status_code: None,
+                avg_latency_ms: None,
+                uptime_percent_24h: None,
+                recent_logs: Vec::new(),
             })
         }).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
+        let _ = conn.execute("CREATE TABLE IF NOT EXISTS uptime_logs (monitor_id TEXT, timestamp TEXT DEFAULT CURRENT_TIMESTAMP, latency_ms INTEGER, status_code INTEGER, is_up INTEGER)", []);
         let mut result = Vec::new();
         for row in rows {
-            if let Ok(m) = row {
+            if let Ok(mut m) = row {
                 // Filter by allowed projects for non-admin
-                if !is_admin {
-                    if let Some(ref pid) = m.project_id {
-                        if let Some(ref allowed) = allowed_projects {
-                            let list: Vec<&str> = allowed.split(',').map(|s| s.trim()).collect();
-                            if list.contains(&pid.as_str()) {
-                                result.push(m);
-                            }
-                        }
-                    }
+                let permitted = if !is_admin {
+                    m.project_id.as_ref().map(|pid| {
+                        allowed_projects.as_ref().map(|allowed| {
+                            allowed.split(',').map(|s| s.trim()).any(|p| p == pid)
+                        }).unwrap_or(false)
+                    }).unwrap_or(false)
                 } else {
-                    result.push(m);
+                    true
+                };
+                if !permitted {
+                    continue;
                 }
+
+                let mut logs: Vec<MonitorLog> = Vec::new();
+                if let Ok(mut lstmt) = conn.prepare(
+                    "SELECT timestamp, latency_ms, status_code, is_up FROM uptime_logs \
+                     WHERE monitor_id = ?1 AND timestamp >= datetime('now', '-24 hours') \
+                     ORDER BY timestamp DESC LIMIT 48"
+                ) {
+                    if let Ok(lrows) = lstmt.query_map([&m.id], |r| {
+                        Ok(MonitorLog {
+                            timestamp: r.get(0)?,
+                            latency_ms: r.get(1)?,
+                            status_code: r.get(2)?,
+                            is_up: r.get(3)?,
+                        })
+                    }) {
+                        logs = lrows.filter_map(|r| r.ok()).collect();
+                    }
+                }
+
+                if let Some(latest) = logs.first() {
+                    m.last_check = Some(latest.timestamp.clone());
+                    m.last_status_code = Some(latest.status_code);
+                }
+                if !logs.is_empty() {
+                    let sum_lat: i64 = logs.iter().map(|l| l.latency_ms).sum();
+                    m.avg_latency_ms = Some((sum_lat as f64 / logs.len() as f64 * 10.0).round() / 10.0);
+                    let up_count = logs.iter().filter(|l| l.is_up).count();
+                    m.uptime_percent_24h = Some((up_count as f64 / logs.len() as f64 * 100.0 * 100.0).round() / 100.0);
+                }
+                logs.reverse();
+                m.recent_logs = logs;
+                result.push(m);
             }
         }
         Ok::<_, StatusCode>(result)

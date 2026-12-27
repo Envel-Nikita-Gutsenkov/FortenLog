@@ -4,23 +4,27 @@ import { store } from '../store.js';
 
 export async function renderSettings(container) {
     let settings = {
-        alert_channel_email: "true",
+        alert_channel_email: "false",
         alert_channel_slack: "false",
         alert_channel_webhook: "false",
-        smtp_server: "smtp.fortenlog.io",
+        smtp_server: "",
         smtp_port: "587",
-        smtp_recipient: "admin@example.com",
+        smtp_recipient: "",
         slack_webhook_url: "",
         webhook_endpoint_url: ""
     };
     try {
-        const { data } = await api('/api/system/settings');
-        if (data) {
+        const { status, data } = await api('/api/system/settings');
+        if (status >= 200 && status < 300 && data && typeof data === 'object') {
             settings = { ...settings, ...data };
         }
     } catch (e) {
         console.error("Failed to load settings", e);
     }
+    const stabilityTarget = settings.stability_target
+        || (store.systemSettings && store.systemSettings.stability_target)
+        || localStorage.getItem('fortenlog_stability_target')
+        || '98.0';
 
     container.innerHTML = `
         <div class="view-content-inner" style="max-width: 1400px; padding: 32px; display: flex; flex-direction: column; gap: 32px;">
@@ -38,7 +42,7 @@ export async function renderSettings(container) {
                             <label class="text-secondary font-bold" style="font-size: 12px; display: block; margin-bottom: 8px;">MINIMUM STABILITY TARGET (%)</label>
                             <div style="display: flex; align-items: center; gap: 12px;">
                                 <input type="number" id="stability-target" class="code-block" style="width: 100px; height: 44px; padding: 0 16px; font-weight: 800; color: var(--text); background: var(--bg-sub); border: 1px solid var(--border);" 
-                                       value="${escapeAttr(localStorage.getItem('fortenlog_stability_target') || '98.0')}" step="0.1" min="0" max="100">
+                                       value="${escapeAttr(stabilityTarget)}" step="0.1" min="0" max="100">
                                 <span style="font-weight: 800; color: var(--text-secondary);">%</span>
                             </div>
                         </div>
@@ -139,9 +143,22 @@ export async function renderSettings(container) {
 }
 
 window.saveAnalyticsSettings = async () => {
-    const target = parseFloat(document.getElementById('stability-target').value) || 98.0;
-    localStorage.setItem('fortenlog_stability_target', target);
-    alert(`Stability target updated to ${target}%. Analytics views will reflect this change.`);
+    const target = parseFloat(document.getElementById('stability-target').value);
+    if (!Number.isFinite(target) || target < 0 || target > 100) {
+        alert('Stability target must be a number between 0 and 100.');
+        return;
+    }
+    localStorage.setItem('fortenlog_stability_target', String(target));
+    const res = await api('/api/system/settings', {
+        method: 'POST',
+        body: JSON.stringify({ stability_target: String(target) })
+    });
+    if (res.status >= 200 && res.status < 300) {
+        if (store.systemSettings) store.systemSettings.stability_target = String(target);
+        alert(`Stability target updated to ${target}%. Analytics views will reflect this change.`);
+    } else {
+        alert('Failed to save stability target: ' + (res.error || 'server rejected settings'));
+    }
 };
 
 
@@ -165,7 +182,7 @@ export async function renderSecurityProfile(container) {
 
             <div class="header-section" style="border-bottom: 1px solid var(--border); padding-bottom: 24px;">
                 <h1 style="margin: 0; font-size: 26px; font-weight: 800;">Personal Security Profile</h1>
-                <p style="color: var(--text-secondary); margin: 6px 0 0 0; font-size: 13px;">Manage your administrative security credentials, multi-factor authentication (2FA), and hardware security passkeys.</p>
+                <p style="color: var(--text-secondary); margin: 6px 0 0 0; font-size: 13px;">Manage your account security credentials, multi-factor authentication (2FA), and hardware security passkeys.</p>
             </div>
             
             <div style="display: flex; flex-direction: column; gap: 24px;">
@@ -174,11 +191,11 @@ export async function renderSecurityProfile(container) {
                     <div style="font-size: 16px; font-weight: 800; color: var(--accent); margin-bottom: 16px; letter-spacing: 0.5px;">SECURITY CREDENTIALS</div>
                     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 32px; flex-wrap: wrap;">
                         <div>
-                            <label class="text-secondary font-bold" style="font-size: 12px; display: block; margin-bottom: 8px;">CURRENT ADMINISTRATIVE PASSWORD</label>
+                            <label class="text-secondary font-bold" style="font-size: 12px; display: block; margin-bottom: 8px;">CURRENT PASSWORD</label>
                             <input type="password" id="curr-pwd" class="code-block" style="width: 100%; height: 44px; padding: 0 16px; font-size: 14px;" placeholder="••••••••">
                         </div>
                         <div>
-                            <label class="text-secondary font-bold" style="font-size: 12px; display: block; margin-bottom: 8px;">NEW ADMINISTRATIVE PASSWORD</label>
+                            <label class="text-secondary font-bold" style="font-size: 12px; display: block; margin-bottom: 8px;">NEW PASSWORD</label>
                             <input type="password" id="new-pwd" class="code-block" style="width: 100%; height: 44px; padding: 0 16px; font-size: 14px;" placeholder="Min 12 characters">
                         </div>
                     </div>
@@ -190,34 +207,23 @@ export async function renderSecurityProfile(container) {
                     <div style="font-size: 16px; font-weight: 800; color: var(--accent); margin-bottom: 16px; letter-spacing: 0.5px;">MULTI-FACTOR AUTHENTICATION</div>
                     <div style="display: flex; justify-content: space-between; align-items: center; gap: 40px; flex-wrap: wrap;">
                         <div style="flex: 1; min-width: 300px;">
-                            <p class="text-secondary" style="margin-bottom: 24px; font-size: 13px; line-height: 1.5; margin-top: 0;">Add an extra layer of security to your administrator identity by using a TOTP authenticator app or registering a hardware security key.</p>
+                            <p class="text-secondary" style="margin-bottom: 24px; font-size: 13px; line-height: 1.5; margin-top: 0;">Add an extra layer of security to your account by using a TOTP authenticator app or registering a hardware security key.</p>
                             <div style="display: flex; gap: 12px; flex-wrap: wrap;">
                                 <button class="btn" id="btn-setup-2fa" style="height: 44px; padding: 0 20px; font-weight: 600;">Configure TOTP Authenticator</button>
                                 <button class="btn" id="btn-register-passkey" style="height: 44px; padding: 0 20px; font-weight: 600; border-color: var(--accent); color: var(--accent);">Register Hardware Key (WebAuthn)</button>
                             </div>
                         </div>
-                        <div id="2fa-status" style="padding: 24px; background: rgba(0, 184, 148, 0.05); border: 1px solid rgba(0, 184, 148, 0.2); border-radius: 16px; min-width: 280px; flex-shrink: 0;">
-                            <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 16px;">
-                                <div style="width: 40px; height: 40px; border-radius: 50%; background: #00b894; display: flex; align-items: center; justify-content: center; box-shadow: 0 0 20px rgba(0, 184, 148, 0.4);">
-                                    <svg style="width: 20px; height: 20px; color: white;"><use href="#icon-compass"></use></svg>
+                        <div id="2fa-status" style="padding: 24px; background: var(--bg-sub); border: 1px solid var(--border); border-radius: 16px; min-width: 280px; flex-shrink: 0;">
+                            <div style="font-size: 13px; font-weight: 800; color: var(--text-primary); margin-bottom: 12px;">Two-Factor Authentication</div>
+                            <p class="text-secondary" style="font-size: 12px; margin: 0 0 12px 0; line-height: 1.5;">Use the buttons on the left to enroll a TOTP authenticator app or a WebAuthn hardware key. Enrollment takes effect immediately after verification.</p>
+                            <div style="display: flex; flex-direction: column; gap: 8px; font-size: 11px;">
+                                <div style="display: flex; justify-content: space-between;">
+                                    <span class="text-secondary">TOTP Authenticator</span>
+                                    <span style="font-weight: 800; color: var(--text-secondary);">Configure above</span>
                                 </div>
-                                <div>
-                                    <div style="font-size: 14px; font-weight: 800; color: #00b894;">ACTIVE_PROTECTION</div>
-                                    <div style="font-size: 10px; color: var(--text-secondary); letter-spacing: 1px;">SYSTEM_INTEGRITY: OPTIMAL</div>
-                                </div>
-                            </div>
-                            <div style="display: flex; flex-direction: column; gap: 8px;">
-                                <div style="display: flex; justify-content: space-between; font-size: 11px;">
-                                    <span class="text-secondary">Rate Limiting</span>
-                                    <span style="color: #00b894; font-weight: 800;">ENFORCED</span>
-                                </div>
-                                <div style="display: flex; justify-content: space-between; font-size: 11px;">
-                                    <span class="text-secondary">Session Binding</span>
-                                    <span style="color: #00b894; font-weight: 800;">ACTIVE</span>
-                                </div>
-                                <div style="display: flex; justify-content: space-between; font-size: 11px;">
-                                    <span class="text-secondary">CSRF Protection</span>
-                                    <span style="color: #00b894; font-weight: 800;">ENABLED</span>
+                                <div style="display: flex; justify-content: space-between;">
+                                    <span class="text-secondary">Hardware Security Key</span>
+                                    <span style="font-weight: 800; color: var(--text-secondary);">Configure above</span>
                                 </div>
                             </div>
                         </div>
@@ -252,7 +258,15 @@ window.updateMasterPassword = async () => {
 window.setup2FA = async () => {
     try {
         const setupData = await api('/api/system/2fa/setup', { method: 'POST' });
+        if (setupData.status < 200 || setupData.status >= 300) {
+            alert('Failed to start 2FA setup: ' + (setupData.error || 'request failed'));
+            return;
+        }
         const { secret, uri } = setupData.data || {};
+        if (!secret) {
+            alert('Failed to start 2FA setup: server did not return a secret.');
+            return;
+        }
 
         window.dispatchEvent(new CustomEvent('open-modal', {
             detail: {
@@ -297,20 +311,15 @@ window.setup2FA = async () => {
                             return;
                         }
                         try {
-                            const res = await fetch('/api/system/2fa/verify', {
+                            const res = await api('/api/system/2fa/verify', {
                                 method: 'POST',
-                                headers: {
-                                    'Content-Type': 'application/json',
-                                    'X-FortenLog-Request': 'true',
-                                    'Authorization': `Bearer ${store.sessionToken}`
-                                },
                                 body: JSON.stringify({ token, secret })
                             });
-                            if (res.status === 200) {
+                            if (res.status >= 200 && res.status < 300) {
                                 window.closeModal();
                                 alert('MFA successfully activated on your account!');
                             } else {
-                                alert('MFA Verification failed: Invalid token code.');
+                                alert('MFA verification failed: ' + (res.error || 'invalid token code'));
                             }
                         } catch (err) {
                             alert('Verification failed: ' + err.message);
@@ -361,10 +370,13 @@ window.registerPasskey = () => {
                             }
                         };
 
-                        await api('/api/system/webauthn/register/finish', {
+                        const finishRes = await api('/api/system/webauthn/register/finish', {
                             method: 'POST',
                             body: JSON.stringify(response)
                         });
+                        if (finishRes.status < 200 || finishRes.status >= 300) {
+                            throw new Error(finishRes.error || 'Server rejected the security key');
+                        }
 
                         window.closeModal();
                         alert('Hardware Security Key registered successfully!');
@@ -380,10 +392,15 @@ window.registerPasskey = () => {
 
 window.toggleChannel = async (channel, enabled) => {
     try {
-        await api('/api/system/settings', {
+        const res = await api('/api/system/settings', {
             method: 'POST',
             body: JSON.stringify({ [`alert_channel_${channel}`]: enabled ? "true" : "false" })
         });
+        if (res.status < 200 || res.status >= 300) {
+            const cb = document.querySelector(`.channel-toggle[data-channel="${channel}"]`);
+            if (cb) cb.checked = !enabled;
+            alert("Failed to update alert channel: " + (res.error || 'request failed'));
+        }
     } catch (e) {
         console.error("Failed to update channel", e);
         alert("Failed to update alert channel: " + e.message);
@@ -392,15 +409,17 @@ window.toggleChannel = async (channel, enabled) => {
 
 window.configureChannel = async (channel) => {
     let settings = {
-        smtp_server: "smtp.fortenlog.io",
+        smtp_server: "",
         smtp_port: "587",
-        smtp_recipient: "admin@example.com",
+        smtp_recipient: "",
         slack_webhook_url: "",
         webhook_endpoint_url: ""
     };
     try {
-        const data = await api('/api/system/settings');
-        settings = { ...settings, ...data };
+        const res = await api('/api/system/settings');
+        if (res.status >= 200 && res.status < 300 && res.data && typeof res.data === 'object') {
+            settings = { ...settings, ...res.data };
+        }
     } catch (e) {
         console.error("Failed to fetch settings", e);
     }
@@ -457,10 +476,14 @@ window.configureChannel = async (channel) => {
                         }
 
                         try {
-                            await api('/api/system/settings', {
+                            const res = await api('/api/system/settings', {
                                 method: 'POST',
                                 body: JSON.stringify(payload)
                             });
+                            if (res.status < 200 || res.status >= 300) {
+                                alert("Failed to save settings: " + (res.error || 'request failed'));
+                                return;
+                            }
                             window.closeModal();
                             alert(`${channel.toUpperCase()} Alerting configuration saved!`);
                         } catch (e) {

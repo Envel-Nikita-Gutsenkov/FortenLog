@@ -80,6 +80,12 @@ CREATE TABLE IF NOT EXISTS dashboards (
     created_at TEXT DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY(username) REFERENCES users(username)
 );
+CREATE TABLE IF NOT EXISTS project_metric_configs (
+    project_id TEXT PRIMARY KEY,
+    config TEXT NOT NULL,
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(project_id) REFERENCES projects(id)
+);
 CREATE TABLE IF NOT EXISTS webauthn_credentials (
     id BLOB PRIMARY KEY,
     username TEXT NOT NULL,

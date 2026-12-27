@@ -15,11 +15,11 @@ export function renderIssueList(container) {
     }
     
     // Filtering
-    const search = store.filters.search.toLowerCase();
+    const search = (store.filters.search || '').toLowerCase();
     const statusFilter = store.filters.status || 'all';
 
     let filtered = issues.filter(i => {
-        const matchesSearch = i.title.toLowerCase().includes(search) || (i.culprit || '').toLowerCase().includes(search);
+        const matchesSearch = String(i.title || '').toLowerCase().includes(search) || String(i.culprit || '').toLowerCase().includes(search);
         const matchesStatus = statusFilter === 'all' || 
                              (statusFilter === 'resolved' && i.status === 'resolved') ||
                              (statusFilter === 'unhandled' && i.status !== 'resolved' && !i.is_suppressed) ||
@@ -173,9 +173,17 @@ export function renderIssueList(container) {
     });
 
     container.querySelector('#issue-search')?.addEventListener('input', (e) => {
-        store.filters.search = e.target.value;
+        const value = e.target.value;
+        const caret = e.target.selectionStart;
+        store.filters.search = value;
         store.filters.issuesPage = 1;
         renderIssueList(container);
+        // Re-focus the freshly rendered search input while preserving caret position
+        const freshInput = container.querySelector('#issue-search');
+        if (freshInput) {
+            freshInput.focus();
+            try { freshInput.setSelectionRange(caret, caret); } catch { /* noop */ }
+        }
     });
 
     container.querySelectorAll('.tab-btn').forEach(btn => {

@@ -13,14 +13,17 @@ export async function renderStorage(container) {
         return;
     }
 
-    const backupsList = backups || [];
-    const totalMb = (storage.total_size_bytes / (1024 * 1024)).toFixed(2);
-    const freeGb = (storage.free_space_bytes / (1024 * 1024 * 1024)).toFixed(2);
+    const backupsList = Array.isArray(backups) ? backups : [];
+    const projectsList = Array.isArray(storage.projects) ? storage.projects : [];
+    const totalMb = ((Number(storage.total_size_bytes) || 0) / (1024 * 1024)).toFixed(2);
+    const freeGb = ((Number(storage.free_space_bytes) || 0) / (1024 * 1024 * 1024)).toFixed(2);
 
     const formatSize = (bytes) => {
-        if (bytes < 1024) return bytes + ' B';
-        if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
-        return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+        const value = Number(bytes) || 0;
+        if (value < 1024) return value + ' B';
+        if (value < 1024 * 1024) return (value / 1024).toFixed(1) + ' KB';
+        if (value < 1024 * 1024 * 1024) return (value / (1024 * 1024)).toFixed(1) + ' MB';
+        return (value / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
     };
 
     container.innerHTML = `
@@ -41,11 +44,11 @@ export async function renderStorage(container) {
                 </div>
                 <div class="stat-card" style="grid-column: span 3;">
                     <div class="label">Total Events</div>
-                    <div class="value">${storage.projects.reduce((acc, p) => acc + (p.event_count || 0), 0).toLocaleString()}</div>
+                    <div class="value">${projectsList.reduce((acc, p) => acc + (Number(p.event_count) || 0), 0).toLocaleString()}</div>
                 </div>
                 <div class="stat-card" style="grid-column: span 3;">
                     <div class="label">Last Optimization</div>
-                    <div class="value" style="font-size: 16px; margin-top: 10px; font-weight: 800; color: var(--accent);">${escapeHtml(storage.last_vacuum)}</div>
+                    <div class="value" style="font-size: 16px; margin-top: 10px; font-weight: 800; color: var(--accent);">${escapeHtml(storage.last_vacuum || 'Never')}</div>
                 </div>
             </div>
 
@@ -91,7 +94,7 @@ export async function renderStorage(container) {
                     <button class="btn btn-sm" data-storage-action="vacuum">Optimize Infrastructure</button>
                 </div>
                 <div class="project-db-grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px;">
-                    ${storage.projects.map(p => `
+                    ${projectsList.map(p => `
                         <div class="context-card" style="padding: 16px;">
                             <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 12px;">
                                 <div>
@@ -107,7 +110,7 @@ export async function renderStorage(container) {
                                 </div>
                                 <div style="flex: 1; border-left: 1px solid var(--border); padding-left: 16px;">
                                     <div class="text-secondary" style="font-size: 10px; font-weight: 800; margin-bottom: 4px;">DISK SIZE</div>
-                                    <div style="font-size: 16px; font-weight: 800;">${(p.size_bytes / 1024 / 1024).toFixed(2)} <span style="font-size: 11px; opacity: 0.5;">MB</span></div>
+                                    <div style="font-size: 16px; font-weight: 800;">${((Number(p.size_bytes) || 0) / 1024 / 1024).toFixed(2)} <span style="font-size: 11px; opacity: 0.5;">MB</span></div>
                                 </div>
                             </div>
                             <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
@@ -117,7 +120,7 @@ export async function renderStorage(container) {
                             </div>
                         </div>
                     `).join('')}
-                    ${storage.projects.length === 0 ? '<div class="no-data" style="grid-column: span 12;">No projects found in database registry.</div>' : ''}
+                    ${projectsList.length === 0 ? '<div class="no-data" style="grid-column: span 12;">No projects found in database registry.</div>' : ''}
                 </div>
             </div>
 
@@ -254,45 +257,80 @@ export async function renderStorage(container) {
     });
 }
 
+const isOk = (status) => status >= 200 && status < 300;
+const refreshStorageView = async () => {
+    await refreshData();
+    const container = document.getElementById('view-content');
+    if (container) await renderStorage(container);
+};
+
 window.saveStorageSettings = async () => {
+    const maxStorage = Number(document.getElementById('max-storage-mb').value);
+    const compressionAge = Number(document.getElementById('compression-age-days').value);
+    if (!Number.isFinite(maxStorage) || maxStorage < 0) {
+        alert('Max storage footprint must be 0 (unlimited) or a positive number of MB.');
+        return;
+    }
+    if (!Number.isFinite(compressionAge) || compressionAge < 1) {
+        alert('Compression age must be at least 1 day.');
+        return;
+    }
     const settings = {
         auto_purge_enabled: document.getElementById('auto-purge-enabled').checked ? 'true' : 'false',
-        max_storage_mb: document.getElementById('max-storage-mb').value,
-        compression_age_days: document.getElementById('compression-age-days').value,
+        max_storage_mb: String(Math.floor(maxStorage)),
+        compression_age_days: String(Math.floor(compressionAge)),
     };
-    await api('/api/system/settings', { method: 'POST', body: JSON.stringify(settings) });
+    const res = await api('/api/system/settings', { method: 'POST', body: JSON.stringify(settings) });
+    if (!isOk(res.status)) {
+        alert('Failed to update storage policies: ' + (res.error || 'request failed'));
+        return;
+    }
     alert('Storage policies updated and enforced.');
-    await refreshData();
+    await refreshStorageView();
 };
 
 window.saveAutoBackupSettings = async () => {
+    const limit = Number(document.getElementById('backup-retention-limit').value);
+    if (!Number.isFinite(limit) || limit < 1) {
+        alert('Snapshot retention limit must be at least 1.');
+        return;
+    }
     const settings = {
         auto_backup_enabled: document.getElementById('auto-backup-enabled').checked ? 'true' : 'false',
         backup_schedule: document.getElementById('backup-schedule').value,
-        backup_retention_limit: document.getElementById('backup-retention-limit').value,
+        backup_retention_limit: String(Math.floor(limit)),
     };
-    await api('/api/system/settings', { method: 'POST', body: JSON.stringify(settings) });
+    const res = await api('/api/system/settings', { method: 'POST', body: JSON.stringify(settings) });
+    if (!isOk(res.status)) {
+        alert('Failed to save backup configuration: ' + (res.error || 'request failed'));
+        return;
+    }
     alert('Automated backup policies successfully saved.');
-    await refreshData();
-    renderStorage(document.getElementById('view-content'));
+    await refreshStorageView();
 };
 
 window.runInfrastructureCompression = async () => {
     if (confirm('Initiate global data compression? This will delete detailed logs older than the configured threshold while keeping statistics.')) {
-        await api('/api/system/maintenance/compress', { method: 'POST' });
+        const res = await api('/api/system/maintenance/compress', { method: 'POST' });
+        if (!isOk(res.status)) {
+            alert('Compression failed: ' + (res.error || 'request failed'));
+            return;
+        }
         alert('Compression cycle completed. Infrastructure optimized.');
-        await refreshData();
-        renderStorage(document.getElementById('view-content'));
+        await refreshStorageView();
     }
 };
 
 window.vacuumAll = async () => {
     if (confirm('Initiate global infrastructure optimization? This will VACUUM all project databases.')) {
         try {
-            await api('/api/system/vacuum', { method: 'POST' });
+            const res = await api('/api/system/vacuum', { method: 'POST' });
+            if (!isOk(res.status)) {
+                alert('Failed to optimize global infrastructure: ' + (res.error || 'request failed'));
+                return;
+            }
             alert('Global optimization successfully completed. All databases have been VACUUMed.');
-            await refreshData();
-            renderStorage(document.getElementById('view-content'));
+            await refreshStorageView();
         } catch (e) {
             alert('Failed to optimize global infrastructure: ' + e.message);
         }
@@ -300,48 +338,55 @@ window.vacuumAll = async () => {
 };
 
 window.optimizeProject = async (id) => {
-    await api(`/api/settings/storage/${encodeURIComponent(id)}/vacuum`, { method: 'POST' });
+    const res = await api(`/api/settings/storage/${encodeURIComponent(id)}/vacuum`, { method: 'POST' });
+    if (!isOk(res.status)) {
+        alert(`Failed to optimize project ${id}: ` + (res.error || 'request failed'));
+        return;
+    }
     alert(`Project ${id} optimized successfully.`);
-    await refreshData();
-    renderStorage(document.getElementById('view-content'));
+    await refreshStorageView();
 };
 
 window.createBackup = async (id) => {
-    await api(`/api/settings/storage/${encodeURIComponent(id)}/backup`, { method: 'POST' });
+    const res = await api(`/api/settings/storage/${encodeURIComponent(id)}/backup`, { method: 'POST' });
+    if (!isOk(res.status)) {
+        alert(`Failed to create backup for project ${id}: ` + (res.error || 'request failed'));
+        return;
+    }
     alert(`Encrypted hot backup snapshot for project "${id}" successfully created.`);
-    await refreshData();
-    renderStorage(document.getElementById('view-content'));
+    await refreshStorageView();
 };
 
 window.createFullSystemBackup = async () => {
-    await api('/api/system/backup', { method: 'POST' });
+    const res = await api('/api/system/backup', { method: 'POST' });
+    if (!isOk(res.status)) {
+        alert('Failed to create system backup: ' + (res.error || 'request failed'));
+        return;
+    }
     alert('Full system configuration backup snapshot successfully created.');
-    await refreshData();
-    renderStorage(document.getElementById('view-content'));
+    await refreshStorageView();
 };
 
 window.deleteBackupSnapshot = async (filename) => {
     if (confirm(`Permanently delete the backup snapshot "${filename}"? This action is irreversible.`)) {
-        const { status } = await api(`/api/system/backups/${encodeURIComponent(filename)}`, { method: 'DELETE' });
-        if (status === 200) {
+        const { status, error } = await api(`/api/system/backups/${encodeURIComponent(filename)}`, { method: 'DELETE' });
+        if (isOk(status)) {
             alert('Backup snapshot deleted successfully.');
-            await refreshData();
-            renderStorage(document.getElementById('view-content'));
+            await refreshStorageView();
         } else {
-            alert('Failed to delete backup snapshot.');
+            alert('Failed to delete backup snapshot: ' + (error || 'request failed'));
         }
     }
 };
 
 window.restoreBackupSnapshot = async (filename) => {
     if (confirm(`CRITICAL WARNING: Are you absolutely sure you want to restore the backup snapshot "${filename}"?\n\nThis will completely roll back active database files and overwrite current data. System database connection pools will be refreshed automatically.`)) {
-        const { status } = await api(`/api/system/backups/${encodeURIComponent(filename)}/restore`, { method: 'POST' });
-        if (status === 200) {
+        const { status, error } = await api(`/api/system/backups/${encodeURIComponent(filename)}/restore`, { method: 'POST' });
+        if (isOk(status)) {
             alert('Database successfully restored! Active connection pools reloaded.');
-            await refreshData();
-            renderStorage(document.getElementById('view-content'));
+            await refreshStorageView();
         } else {
-            alert('Database restoration failed.');
+            alert('Database restoration failed: ' + (error || 'request failed'));
         }
     }
 };
@@ -388,7 +433,7 @@ window.clearProjectData = (id) => {
                     confirmBtn.textContent = 'Purging...';
                     
                     try {
-                        const { status } = await api(`/api/issues/clear/${encodeURIComponent(id)}`, {
+                        const { status, error } = await api(`/api/issues/clear/${encodeURIComponent(id)}`, {
                             method: 'POST',
                             body: JSON.stringify({ password })
                         });
@@ -396,10 +441,9 @@ window.clearProjectData = (id) => {
                         if (status === 200) {
                             alert('Project data purged successfully.');
                             window.closeModal();
-                            await refreshData();
-                            renderStorage(document.getElementById('view-content'));
+                            await refreshStorageView();
                         } else {
-                            alert('Access denied: Invalid administrative password.');
+                            alert('Purge failed: ' + (error || 'invalid administrative password'));
                             confirmBtn.disabled = false;
                             confirmBtn.textContent = 'Purge All Data';
                             passwordInput.focus();
@@ -424,12 +468,15 @@ window.clearProjectData = (id) => {
 };
 
 window.seedTelemetryData = async () => {
-    if (confirm('Generate enterprise-grade realistic mock telemetry data? This will create three default projects with hundreds of preloader, TypeError, and analytics events.')) {
+    if (confirm('Generate sample telemetry data? This will create three demo projects with sample analytics events.')) {
         try {
-            await api('/api/system/seed', { method: 'POST' });
-            alert('Mock data successfully generated! Refreshing dashboard...');
-            await refreshData();
-            renderStorage(document.getElementById('view-content'));
+            const res = await api('/api/system/seed', { method: 'POST' });
+            if (!isOk(res.status)) {
+                alert('Failed to seed data: ' + (res.error || 'request failed'));
+                return;
+            }
+            alert('Sample data generated. Refreshing dashboard...');
+            await refreshStorageView();
         } catch (e) {
             alert('Failed to seed data: ' + e.message);
         }

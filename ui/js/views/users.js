@@ -1,4 +1,5 @@
 import { api, refreshData } from '../api.js';
+import { store } from '../store.js';
 import { escapeHtml, escapeAttr } from '../utils.js';
 
 export async function renderUsers(container) {
@@ -40,8 +41,17 @@ export async function renderUsers(container) {
         }
     });
 
-    const { data: users } = await api('/api/users');
-    list.innerHTML = (users || []).map(u => `
+    const { status, data: users, error } = await api('/api/users');
+    if (status < 200 || status >= 300) {
+        list.innerHTML = `<div class="no-data">Failed to load users: ${escapeHtml(error || 'request failed')}</div>`;
+        return;
+    }
+    const currentUsername = store.currentUser && store.currentUser.username;
+    list.innerHTML = (Array.isArray(users) ? users : []).map(u => {
+        const projectsBtn = u.role !== 'admin'
+            ? `<button class="btn btn-sm" style="padding: 8px 16px; min-width: 85px;" data-user-action="projects" data-username="${escapeAttr(u.username)}" data-allowed-projects="${escapeAttr(u.allowed_projects || '')}">Projects</button>`
+            : '<div style="width: 85px;"></div>';
+        return `
         <div class="user-row-card" style="display: flex; align-items: center; padding: 20px 32px; gap: 24px; margin-bottom: 0;">
             <div class="user-info" style="display: flex; align-items: center; gap: 16px; flex: 1; min-width: 200px;">
                 <div class="user-avatar">${escapeHtml(String(u.username || '').substring(0, 2).toUpperCase())}</div>
@@ -52,8 +62,8 @@ export async function renderUsers(container) {
             </div>
             <div style="width: 150px; flex-shrink: 0;">
                 <div class="text-secondary" style="font-size: 10px; font-weight: 800; margin-bottom: 6px; letter-spacing: 0.1em;">ROLE <span class="tooltip" data-tooltip="Privilege level: Admin has full control, Member has read-only access.">?</span></div>
-                <select class="btn btn-sm user-role-select" data-username="${escapeAttr(u.username)}" style="height: 32px; padding: 0 8px; width: 120px;">
-                    <option value="user" ${u.role === 'user' ? 'selected' : ''}>MEMBER</option>
+                <select class="btn btn-sm user-role-select" data-username="${escapeAttr(u.username)}" ${u.username === currentUsername ? 'disabled' : ''} style="height: 32px; padding: 0 8px; width: 120px;">
+                    <option value="user" ${u.role !== 'admin' ? 'selected' : ''}>MEMBER</option>
                     <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>ADMIN</option>
                 </select>
             </div>
@@ -65,18 +75,24 @@ export async function renderUsers(container) {
                 </div>
             </div>
             <div style="width: 290px; flex-shrink: 0; display: flex; gap: 8px; justify-content: flex-end;">
-                ${u.role === 'user' ? `<button class="btn btn-sm" style="padding: 8px 16px; min-width: 85px;" data-user-action="projects" data-username="${escapeAttr(u.username)}" data-allowed-projects="${escapeAttr(u.allowed_projects || '')}">Projects</button>` : `<div style="width: 85px;"></div>`}
+                ${projectsBtn}
                 <button class="btn btn-sm" style="padding: 8px 16px;" data-user-action="reset" data-username="${escapeAttr(u.username)}">Reset Pwd</button>
-                <button class="btn btn-sm btn-danger" style="padding: 8px 16px;" data-user-action="delete" data-username="${escapeAttr(u.username)}">Revoke</button>
+                <button class="btn btn-sm btn-danger" style="padding: 8px 16px;" data-user-action="delete" data-username="${escapeAttr(u.username)}" ${u.username === currentUsername ? 'disabled' : ''}>Revoke</button>
             </div>
-        </div>`).join('') || '<div class="no-data">No users found.</div>';
+        </div>`;
+    }).join('') || '<div class="no-data">No users found.</div>';
 }
 
 window.manageUserProjects = async (username, allowedProjectsStr) => {
-    const { data: projects } = await api('/api/settings/projects');
+    const projectsRes = await api('/api/settings/projects');
+    if (projectsRes.status !== 200 || !Array.isArray(projectsRes.data)) {
+        alert(`Failed to load projects${projectsRes.error ? `: ${projectsRes.error}` : ''}`);
+        return;
+    }
+    const projects = projectsRes.data;
     const allowedList = allowedProjectsStr ? allowedProjectsStr.split(',').map(s => s.trim()) : [];
     
-    const checkboxesHtml = (projects || []).map(p => {
+    const checkboxesHtml = projects.map(p => {
         const isChecked = allowedList.includes(p.id) ? 'checked' : '';
         return `
             <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px; padding: 10px; background: var(--bg-sub); border: 1px solid var(--border); border-radius: 8px;">
@@ -112,18 +128,19 @@ window.manageUserProjects = async (username, allowedProjectsStr) => {
                     
                     const allowed_projects = selected.join(',');
                     
-                    const { status } = await api(`/api/users/${encodeURIComponent(username)}/projects`, {
+                    const res = await api(`/api/users/${encodeURIComponent(username)}/projects`, {
                         method: 'PUT',
                         body: JSON.stringify({ allowed_projects })
                     });
                     
-                    if (status === 200) {
+                    if (res.status === 200) {
                         alert('Project access permissions updated successfully.');
                         window.closeModal();
                         await refreshData();
-                        renderUsers(document.getElementById('view-content'));
+                        const view = document.getElementById('view-content');
+                        if (view) await renderUsers(view);
                     } else {
-                        alert('Failed to update project access.');
+                        alert('Failed to update project access: ' + (res.error || 'request failed'));
                     }
                 };
             }
@@ -140,11 +157,11 @@ window.inviteUser = () => {
                     <p class="text-secondary" style="font-size: 13px;">Create a new administrative or member identity for your team. Initial passwords should be changed by the user upon first login.</p>
                     <div>
                         <label class="text-secondary font-bold" style="font-size: 11px; display: block; margin-bottom: 6px;">USERNAME</label>
-                        <input type="text" id="add-username" class="search-input" style="width: 100%;" placeholder="e.g. n.batman">
+                        <input type="text" id="add-username" class="search-input" style="width: 100%;" placeholder="username">
                     </div>
                     <div>
                         <label class="text-secondary font-bold" style="font-size: 11px; display: block; margin-bottom: 6px;">INITIAL PASSWORD</label>
-                        <input type="password" id="add-password" class="search-input" style="width: 100%;" placeholder="Minimum 12 chars recommended">
+                        <input type="password" id="add-password" class="search-input" style="width: 100%;" placeholder="At least 12 chars with upper, lower, digit and symbol">
                     </div>
                     <div style="display: flex; align-items: center; gap: 10px; margin-top: 8px;">
                         <input type="checkbox" id="add-is-admin" style="width: 18px; height: 18px; cursor: pointer;">
@@ -168,11 +185,12 @@ window.inviteUser = () => {
                         body: JSON.stringify({ username, password, is_admin, role: is_admin ? 'admin' : 'user' })
                     });
                     
-                    if (res.status === 201) {
+                    if (res.status === 200 || res.status === 201) {
                         alert('User created successfully.');
                         window.closeModal();
                         await refreshData();
-                        renderUsers(document.getElementById('view-content'));
+                        const view = document.getElementById('view-content');
+                        if (view) await renderUsers(view);
                     } else {
                         alert(`Failed to create user: ${res.error || 'User might already exist or password policy not met.'}`);
                     }
@@ -184,25 +202,59 @@ window.inviteUser = () => {
 
 window.deleteUser = async (username) => {
     if (confirm(`Revoke access for ${username}?`)) {
-        await api(`/api/users/${encodeURIComponent(username)}`, { method: 'DELETE' });
+        const res = await api(`/api/users/${encodeURIComponent(username)}`, { method: 'DELETE' });
+        if (res.status < 200 || res.status >= 300) {
+            alert(`Failed to revoke user ${username}: ` + (res.error || 'request failed'));
+            return;
+        }
         await refreshData();
-        renderUsers(document.getElementById('view-content'));
+        const view = document.getElementById('view-content');
+        if (view) await renderUsers(view);
     }
 };
 
 window.resetUserPassword = async (username) => {
-    const newPwd = prompt(`Enter new password for ${username}:`);
-    if (newPwd) {
-        const res = await api(`/api/users/${encodeURIComponent(username)}/reset-password`, { method: 'POST', body: JSON.stringify({ new_password: newPwd }) });
-        if (res.status === 200) {
-            alert('Password reset successful.');
-        } else {
-            alert(`Failed to reset password: ${res.error || 'Unknown error.'}`);
+    window.dispatchEvent(new CustomEvent('open-modal', {
+        detail: {
+            title: `Reset Password: ${username}`,
+            html: `
+                <div style="display: flex; flex-direction: column; gap: 16px;">
+                    <p class="text-secondary" style="font-size: 13px; margin: 0;">Set a new password for <b>${escapeHtml(username)}</b>. The user will be required to change it on next login. Password must be at least 12 characters and contain uppercase, lowercase, digits and a special character.</p>
+                    <input type="password" id="reset-user-password" class="search-input" style="width: 100%;" placeholder="New password">
+                    <div style="display: flex; gap: 12px; margin-top: 8px;">
+                        <button class="btn btn-primary" id="btn-confirm-reset-password" style="flex: 1; height: 44px;">Reset Password</button>
+                        <button class="btn" data-action="close-modal" style="flex: 1; height: 44px;">Cancel</button>
+                    </div>
+                </div>
+            `,
+            onRender: (content) => {
+                content.querySelector('#btn-confirm-reset-password').onclick = async () => {
+                    const newPwd = content.querySelector('#reset-user-password').value;
+                    if (!newPwd) {
+                        alert('New password is required.');
+                        return;
+                    }
+                    const res = await api(`/api/users/${encodeURIComponent(username)}/reset-password`, { method: 'POST', body: JSON.stringify({ new_password: newPwd }) });
+                    if (res.status === 200) {
+                        alert('Password reset successful.');
+                        window.closeModal();
+                    } else {
+                        alert(`Failed to reset password: ${res.error || 'Unknown error.'}`);
+                    }
+                };
+            }
         }
-    }
+    }));
 };
 
 window.updateUserRole = async (username, role) => {
-    await api(`/api/users/${encodeURIComponent(username)}/role`, { method: 'PUT', body: JSON.stringify({ role }) });
+    const res = await api(`/api/users/${encodeURIComponent(username)}/role`, { method: 'PUT', body: JSON.stringify({ role }) });
+    if (res.status < 200 || res.status >= 300) {
+        alert(`Failed to update role for ${username}: ` + (res.error || 'request failed'));
+        const view = document.getElementById('view-content');
+        if (view) await renderUsers(view);
+        return;
+    }
     alert(`Role updated to ${role}.`);
+    await refreshData();
 };

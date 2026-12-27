@@ -230,14 +230,19 @@ export async function renderPerformance(container) {
     // Hook settings toggle event listener
     document.getElementById('toggle-internal-logging').onchange = async (e) => {
         try {
-            await api('/api/system/settings', {
+            const res = await api('/api/system/settings', {
                 method: 'POST',
                 body: JSON.stringify({
                     enable_internal_error_logging: e.target.checked ? "true" : "false"
                 })
             });
+            if (res.status < 200 || res.status >= 300) {
+                e.target.checked = !e.target.checked;
+                updateStatusDot(e.target.checked);
+                alert("Failed to update internal logging configuration: " + (res.error || 'request failed'));
+                return;
+            }
             alert("Settings updated: Internal diagnostics logging is " + (e.target.checked ? "ENABLED" : "DISABLED") + ".");
-            // Sync status dot color
             updateStatusDot(e.target.checked);
         } catch (err) {
             console.error(err);
@@ -250,6 +255,10 @@ export async function renderPerformance(container) {
         if (confirm("Are you sure you want to permanently purge all logged internal system errors? This action is irreversible.")) {
             try {
                 const code = await api('/api/system/errors/clear', { method: 'POST' });
+                if (code.status < 200 || code.status >= 300) {
+                    alert("Failed to purge diagnostic logs: " + (code.error || 'request failed'));
+                    return;
+                }
                 alert("Success: All diagnostic system error logs have been purged.");
                 await updateData();
             } catch (err) {
@@ -277,24 +286,23 @@ export async function renderPerformance(container) {
 
         try {
             const res = await api('/api/system/performance');
-            console.log('[Performance API Debug] Raw response:', res);
 
-            if (!res || !res.data) {
-                console.warn('[Performance API Debug] Missing data or failed request:', res);
+            if (!res || res.status < 200 || res.status >= 300 || !res.data || !res.data.metrics) {
                 return;
             }
 
             const m = res.data.metrics;
-            allErrors = res.data.errors || [];
+            allErrors = Array.isArray(res.data.errors) ? res.data.errors : [];
+            const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 
             // Ingestion Counters
-            document.getElementById('stat-received').innerText = Number(m.total_received).toLocaleString();
-            document.getElementById('stat-processed').innerText = Number(m.total_processed).toLocaleString();
-            document.getElementById('stat-rate-limited').innerText = Number(m.total_rate_limited).toLocaleString();
-            document.getElementById('stat-dropped').innerText = Number(m.total_dropped).toLocaleString();
+            document.getElementById('stat-received').innerText = num(m.total_received).toLocaleString();
+            document.getElementById('stat-processed').innerText = num(m.total_processed).toLocaleString();
+            document.getElementById('stat-rate-limited').innerText = num(m.total_rate_limited).toLocaleString();
+            document.getElementById('stat-dropped').innerText = num(m.total_dropped).toLocaleString();
 
             // Avg latency formatting (micros to millis if large)
-            const latMicros = Number(m.last_latency_micros);
+            const latMicros = num(m.last_latency_micros);
             if (latMicros >= 1000) {
                 document.getElementById('stat-latency').innerText = (latMicros / 1000).toFixed(2) + ' ms';
             } else {
@@ -303,7 +311,7 @@ export async function renderPerformance(container) {
 
             // Ingestion queue capacity metrics (Tokio MPSC Sender has 50,000 max size)
             const maxIngest = 50000;
-            const remainingIngest = Number(m.ingest_channel_remaining);
+            const remainingIngest = num(m.ingest_channel_remaining);
             const activeIngest = Math.max(0, maxIngest - remainingIngest);
             const ingestRatio = Math.min(100, Math.max(0, (activeIngest / maxIngest) * 100));
 
@@ -322,7 +330,7 @@ export async function renderPerformance(container) {
 
             // Session Sync Queue capacity metrics (10,000 max capacity)
             const maxSession = 10000;
-            const remainingSession = Number(m.session_channel_remaining);
+            const remainingSession = num(m.session_channel_remaining);
             const activeSession = Math.max(0, maxSession - remainingSession);
             const sessionRatio = Math.min(100, Math.max(0, (activeSession / maxSession) * 100));
 
@@ -339,19 +347,19 @@ export async function renderPerformance(container) {
             }
 
             // Flush health stats
-            document.getElementById('stat-flush-success').innerText = Number(m.db_flushes_success).toLocaleString();
-            document.getElementById('stat-flush-failed').innerText = Number(m.db_flushes_failed).toLocaleString();
+            document.getElementById('stat-flush-success').innerText = num(m.db_flushes_success).toLocaleString();
+            document.getElementById('stat-flush-failed').innerText = num(m.db_flushes_failed).toLocaleString();
 
             // CPU resources from backend Sysinfo
-            const procCpu = Number(m.process_cpu_percent);
-            const sysCpu = Number(m.system_cpu_percent);
+            const procCpu = num(m.process_cpu_percent);
+            const sysCpu = num(m.system_cpu_percent);
             document.getElementById('stat-cpu-proc').innerText = procCpu.toFixed(1) + '%';
             document.getElementById('stat-cpu-sys').innerText = sysCpu.toFixed(1) + '%';
 
             // Memory profiles from backend Sysinfo
-            const procMemBytes = Number(m.process_mem_bytes);
-            const sysTotalMem = Number(m.system_total_mem_bytes);
-            const sysUsedMem = Number(m.system_used_mem_bytes);
+            const procMemBytes = num(m.process_mem_bytes);
+            const sysTotalMem = num(m.system_total_mem_bytes);
+            const sysUsedMem = num(m.system_used_mem_bytes);
             const sysMemRatio = sysTotalMem > 0 ? (sysUsedMem / sysTotalMem) * 100 : 0;
 
             document.getElementById('stat-mem-proc').innerText = (procMemBytes / (1024 * 1024)).toFixed(1) + ' MB';
@@ -359,26 +367,31 @@ export async function renderPerformance(container) {
             document.getElementById('stat-mem-sys-details').innerText = (sysUsedMem / (1024 * 1024 * 1024)).toFixed(1) + ' GB / ' + (sysTotalMem / (1024 * 1024 * 1024)).toFixed(1) + ' GB';
 
             // Render Project Performance Table
-            const projPerf = res.data.projects_performance || [];
+            const projPerf = Array.isArray(res.data.projects_performance) ? res.data.projects_performance : [];
             const perfBody = document.getElementById('project-perf-body');
             if (perfBody) {
                 if (projPerf.length === 0) {
                     perfBody.innerHTML = '<tr><td colspan="4" style="text-align: center; padding: 20px; color: var(--text-secondary);">No active projects loaded in memory.</td></tr>';
                 } else {
                     perfBody.innerHTML = projPerf.map(p => {
-                        const activeConns = p.connections - p.idle_connections;
+                        const connections = num(p.connections);
+                        const idle = num(p.idle_connections);
+                        const activeConns = connections - idle;
+                        const cacheUsed = num(p.cache_used_bytes);
+                        const cacheLimitMb = num(p.cache_limit_mb);
+                        const cachePct = cacheLimitMb > 0 ? Math.min(100, Math.max(0, (cacheUsed / (cacheLimitMb * 1024 * 1024)) * 100)) : 0;
                         return `
                         <tr class="issue-row">
                             <td style="padding: 12px 16px; font-weight: 600; font-size: 12px;">${escapeHtml(p.project_id)}</td>
                             <td style="padding: 12px 16px; text-align: right; font-family: 'Roboto Mono', monospace; font-size: 12px; color: ${activeConns > 0 ? '#00b894' : 'var(--text-secondary)'};">${activeConns}</td>
-                            <td style="padding: 12px 16px; text-align: right; font-family: 'Roboto Mono', monospace; font-size: 12px; color: var(--text-secondary);">${p.idle_connections}</td>
+                            <td style="padding: 12px 16px; text-align: right; font-family: 'Roboto Mono', monospace; font-size: 12px; color: var(--text-secondary);">${idle}</td>
                             <td style="padding: 12px 16px; text-align: right; font-family: 'Roboto Mono', monospace; font-size: 12px;">
                                 <div style="display: flex; align-items: center; justify-content: flex-end; gap: 8px;">
                                     <div style="flex: 1; height: 4px; background: rgba(255,255,255,0.05); border-radius: 2px; overflow: hidden; max-width: 60px;">
-                                        <div style="height: 100%; width: ${Math.min(100, (p.cache_used_bytes / (p.cache_limit_mb * 1024 * 1024)) * 100)}%; background: var(--accent);"></div>
+                                        <div style="height: 100%; width: ${cachePct.toFixed(1)}%; background: var(--accent);"></div>
                                     </div>
-                                    <span style="color: var(--accent); font-weight: 800;">${(p.cache_used_bytes / (1024*1024)).toFixed(2)} MB</span>
-                                    <span style="color: var(--text-secondary); opacity: 0.7;">/ ${p.cache_limit_mb} MB</span>
+                                    <span style="color: var(--accent); font-weight: 800;">${(cacheUsed / (1024*1024)).toFixed(2)} MB</span>
+                                    <span style="color: var(--text-secondary); opacity: 0.7;">/ ${cacheLimitMb} MB</span>
                                 </div>
                             </td>
                         </tr>
@@ -402,9 +415,10 @@ export async function renderPerformance(container) {
 
         const filter = searchFilter.toLowerCase();
         const filtered = errorsList.filter(e => {
-            return e.component.toLowerCase().includes(filter) ||
-                   e.error_message.toLowerCase().includes(filter) ||
-                   (e.context && e.context.toLowerCase().includes(filter));
+            const component = String(e.component ?? '').toLowerCase();
+            const message = String(e.error_message ?? '').toLowerCase();
+            const context = String(e.context ?? '').toLowerCase();
+            return component.includes(filter) || message.includes(filter) || context.includes(filter);
         });
 
         if (filtered.length === 0) {

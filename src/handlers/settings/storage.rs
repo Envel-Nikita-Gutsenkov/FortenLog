@@ -29,6 +29,16 @@ pub async fn get_storage_stats(
             } else { std::collections::HashMap::new() }
         } else { std::collections::HashMap::new() };
 
+        let last_vacuum: String = if let Ok(conn) = db.get_system_conn() {
+            conn.query_row(
+                "SELECT value FROM system_settings WHERE key = 'last_vacuum_at'",
+                [],
+                |row| row.get::<_, String>(0),
+            ).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "Never".to_string())
+        } else {
+            "Never".to_string()
+        };
+
         // 2. Project DBs sizes
         if let Ok(entries) = std::fs::read_dir(base_path.join("projects")) {
             for entry in entries.filter_map(|e| e.ok()) {
@@ -76,14 +86,14 @@ pub async fn get_storage_stats(
             })
             .unwrap_or(100 * 1024 * 1024 * 1024);
 
-        (total_size, project_stats, free_space)
-    }).await.unwrap_or((0, Vec::new(), 100 * 1024 * 1024 * 1024));
+        (total_size, project_stats, free_space, last_vacuum)
+    }).await.unwrap_or((0, Vec::new(), 100 * 1024 * 1024 * 1024, "Never".to_string()));
 
     Ok(Json(json!({
         "total_size_bytes": result.0,
         "projects": result.1,
         "free_space_bytes": result.2,
-        "last_vacuum": chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()
+        "last_vacuum": result.3
     })))
 }
 
@@ -162,6 +172,14 @@ pub async fn vacuum_project(
     let result = tokio::task::spawn_blocking(move || {
         let conn = db.get_project_pool(&id).map_err(|_| StatusCode::NOT_FOUND)?.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         conn.execute("VACUUM", []).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        drop(conn);
+        if let Ok(sys_conn) = db.get_system_conn() {
+            let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
+            let _ = sys_conn.execute(
+                "INSERT OR REPLACE INTO system_settings (key, value) VALUES ('last_vacuum_at', ?1)",
+                [&now],
+            );
+        }
         Ok(StatusCode::OK)
     }).await;
 
@@ -195,6 +213,13 @@ pub async fn vacuum_all_databases(
                     let _ = conn.execute("VACUUM", []);
                 }
             }
+        }
+        if let Ok(conn) = db.get_system_conn() {
+            let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO system_settings (key, value) VALUES ('last_vacuum_at', ?1)",
+                [&now],
+            );
         }
         Ok::<_, StatusCode>(StatusCode::OK)
     }).await;

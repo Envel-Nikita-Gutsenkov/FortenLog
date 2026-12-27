@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { escapeHtml } from '../utils.js';
+import { escapeHtml, escapeAttr } from '../utils.js';
 
 export async function renderAudit(container) {
     container.innerHTML = `
@@ -99,8 +99,12 @@ export async function renderAudit(container) {
     async function loadLogs() {
         tbody.innerHTML = `<tr><td colspan="4" style="text-align:center; padding: 80px;"><div class="spinner" style="margin: 0 auto;"></div></td></tr>`;
         try {
-            const { data: logs } = await api('/api/settings/audit');
-            rawLogs = logs || [];
+            const res = await api('/api/settings/audit');
+            if (res.status !== 200) {
+                tbody.innerHTML = `<tr><td colspan="4" class="no-data" style="color: var(--error);">Failed to load security audit log${res.error ? `: ${escapeHtml(res.error)}` : ''}.</td></tr>`;
+                return;
+            }
+            rawLogs = Array.isArray(res.data) ? res.data : [];
             
             // Dynamically populate the Username filter with unique users present in logs
             populateUserDropdown();
@@ -120,7 +124,7 @@ export async function renderAudit(container) {
         const currentSelection = userFilter.value;
         
         userFilter.innerHTML = `<option value="all">All Users</option>` + 
-            uniqueUsers.map(u => `<option value="${escapeHtml(u)}">${escapeHtml(u)}</option>`).join('');
+            uniqueUsers.map(u => `<option value="${escapeAttr(u)}">${escapeHtml(u)}</option>`).join('');
             
         if (uniqueUsers.includes(currentSelection)) {
             userFilter.value = currentSelection;
@@ -269,15 +273,19 @@ export async function renderAudit(container) {
 
         let csvContent = "Timestamp,User,Action Type,Details\n";
 
+        const csvCell = (value) => {
+            let text = String(value ?? '');
+            // Prevent spreadsheet formula injection when the CSV is opened in Excel/Sheets.
+            if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+            return `"${text.replace(/"/g, '""')}"`;
+        };
+
         filtered.forEach(l => {
-            const details = String(l.details ?? '');
-            const user = String(l.username ?? '');
-            const action = String(l.action ?? '');
             const row = [
-                new Date(l.timestamp).toLocaleString().replace(/,/g, ""),
-                user,
-                action,
-                `"${details.replace(/"/g, '""')}"`
+                csvCell(new Date(l.timestamp).toLocaleString().replace(/,/g, "")),
+                csvCell(l.username ?? ''),
+                csvCell(l.action ?? ''),
+                csvCell(l.details ?? '')
             ];
             csvContent += row.join(",") + "\n";
         });
@@ -366,7 +374,7 @@ export async function renderAudit(container) {
                                     window.closeModal();
                                     await loadLogs();
                                 } else {
-                                    alert('Access denied: Invalid administrative password.');
+                                    alert(res && res.error ? res.error : 'Failed to purge audit logs.');
                                     confirmBtn.disabled = false;
                                     confirmBtn.textContent = 'Purge Old Logs';
                                     passwordInput.focus();

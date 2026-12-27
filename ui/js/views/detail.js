@@ -1,4 +1,4 @@
-import { api } from '../api.js';
+import { api, refreshData } from '../api.js';
 import { store } from '../store.js';
 import { maskSensitive, escapeHtml, escapeAttr, safeUrl } from '../utils.js';
 
@@ -17,21 +17,25 @@ export async function renderIssueDetail(container) {
     `;
 
     let issue = null;
-    const initialProjectId = store.currentIssueProjectId || store.currentProjectId || 'all';
+    const requestedProject = store.currentIssueProjectId || store.currentProjectId || 'all';
+    const projects = Array.isArray(store.projects) ? store.projects : [];
+    const initialProjectId = requestedProject !== 'all'
+        ? requestedProject
+        : (projects[0]?.id || 'all');
+    const candidateIds = [];
+    if (initialProjectId && initialProjectId !== 'all') candidateIds.push(initialProjectId);
+    for (const p of projects) {
+        if (p && p.id && !candidateIds.includes(p.id)) candidateIds.push(p.id);
+    }
 
     try {
-        let res = await api(`/api/projects/${encodeURIComponent(initialProjectId)}/issues/${encodeURIComponent(issueId)}`);
-        if (res && res.data && !res.data.error) {
-            issue = res.data;
-        } else {
-            for (const p of store.projects) {
-                if (p.id === initialProjectId) continue;
-                let fallbackRes = await api(`/api/projects/${encodeURIComponent(p.id)}/issues/${encodeURIComponent(issueId)}`);
-                if (fallbackRes && fallbackRes.data && !fallbackRes.data.error) {
-                    issue = fallbackRes.data;
-                    break;
-                }
+        for (const projectId of candidateIds) {
+            const res = await api(`/api/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(issueId)}`);
+            if (res.status === 200 && res.data && !res.data.error) {
+                issue = res.data;
+                break;
             }
+            if (res.status !== 404 && res.status !== 403) break;
         }
     } catch(err) {
         console.error('Failed to fetch issue metadata:', err);
@@ -192,15 +196,20 @@ export async function renderIssueDetail(container) {
 
     // Fetch real event data
     try {
-        const { data: events } = await api(`/api/projects/${encodeURIComponent(issue.project_id)}/issues/${encodeURIComponent(issue.id)}/events`);
-        if (events && events.length > 0) {
-            const { data: eventData } = await api(`/api/projects/${encodeURIComponent(issue.project_id)}/issues/${encodeURIComponent(issue.id)}/events/${encodeURIComponent(events[0].id)}`);
-            currentEventData = eventData;
+        const eventsRes = await api(`/api/projects/${encodeURIComponent(issue.project_id)}/issues/${encodeURIComponent(issue.id)}/events`);
+        const events = Array.isArray(eventsRes.data) ? eventsRes.data : [];
+        if (eventsRes.status === 200 && events.length > 0) {
+            const eventRes = await api(`/api/projects/${encodeURIComponent(issue.project_id)}/issues/${encodeURIComponent(issue.id)}/events/${encodeURIComponent(events[0].id)}`);
+            currentEventData = eventRes.status === 200 ? eventRes.data : null;
             if (currentEventData) {
                 renderTab(container.querySelector('#event-detail-content'), 'highlights', currentEventData, issue.project_id);
+            } else {
+                container.querySelector('#event-detail-content').innerHTML = '<div class="no-data">FAILED_TO_LOAD_DATA</div>';
             }
-        } else {
+        } else if (eventsRes.status === 200) {
             container.querySelector('#event-detail-content').innerHTML = '<div class="no-data">NO_EVENTS_FOUND</div>';
+        } else {
+            container.querySelector('#event-detail-content').innerHTML = `<div class="no-data">FAILED_TO_LOAD_DATA${eventsRes.error ? `: ${escapeHtml(eventsRes.error)}` : ''}</div>`;
         }
     } catch (e) {
         container.querySelector('#event-detail-content').innerHTML = '<div class="no-data">FAILED_TO_LOAD_DATA</div>';
@@ -454,10 +463,14 @@ window.resolveIssueWithVersion = async () => {
     if (confirm(`Mark this issue as resolved ${version ? `in version ${version}` : ''}?`)) {
         const issue = (store.stats.issues || []).find(i => i.id === id);
         const projectId = issue ? issue.project_id : (window.activeIssueProjectId || store.currentProjectId || 'all');
-        await api(`/api/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(id)}`, {
+        const res = await api(`/api/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(id)}`, {
             method: 'PUT',
             body: JSON.stringify({ status: 'resolved', resolved_in_version: version })
         });
+        if (res.status !== 200) {
+            alert(`Failed to resolve issue${res.error ? `: ${res.error}` : ''}`);
+            return;
+        }
         await refreshData();
         window.navigate('issues');
     }
@@ -468,10 +481,14 @@ window.suppressIssue = async (state) => {
     if (confirm(`Are you sure you want to ${state ? 'SUPPRESS' : 'UNSUPPRESS'} this issue? ${state ? 'New event details will no longer be stored.' : ''}`)) {
         const issue = (store.stats.issues || []).find(i => i.id === id);
         const projectId = issue ? issue.project_id : (window.activeIssueProjectId || store.currentProjectId || 'all');
-        await api(`/api/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(id)}`, {
+        const res = await api(`/api/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(id)}`, {
             method: 'PUT',
             body: JSON.stringify({ is_suppressed: state })
         });
+        if (res.status !== 200) {
+            alert(`Failed to update issue${res.error ? `: ${res.error}` : ''}`);
+            return;
+        }
         await refreshData();
         window.navigate('issue_detail', { issueId: id, projectId: projectId });
     }
@@ -483,10 +500,13 @@ window.deleteIssuePermanently = async () => {
         const issue = (store.stats.issues || []).find(i => i.id === id);
         const projectId = issue ? issue.project_id : (window.activeIssueProjectId || store.currentProjectId || 'all');
         
+        const res = await api(`/api/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        if (res.status !== 200 && res.status !== 204) {
+            alert(`Failed to delete issue${res.error ? `: ${res.error}` : ''}`);
+            return;
+        }
         // Navigate to issues feed first to prevent re-rendering the deleted detail view during refreshData
         window.navigate('issues');
-        
-        await api(`/api/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(id)}`, { method: 'DELETE' });
         await refreshData();
     }
 };
@@ -518,7 +538,11 @@ window.resolveIssue = async () => {
     if (confirm('Mark this issue as resolved?')) {
         const issue = (store.stats.issues || []).find(i => i.id === id);
         const projectId = issue ? issue.project_id : (window.activeIssueProjectId || store.currentProjectId || 'all');
-        await api(`/api/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(id)}/resolve`, { method: 'POST' });
+        const res = await api(`/api/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(id)}/resolve`, { method: 'POST' });
+        if (res.status !== 200) {
+            alert(`Failed to resolve issue${res.error ? `: ${res.error}` : ''}`);
+            return;
+        }
         await refreshData();
         window.navigate('issues');
     }

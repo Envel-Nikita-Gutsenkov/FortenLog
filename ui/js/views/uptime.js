@@ -2,13 +2,45 @@ import { store } from '../store.js';
 import { api, refreshData } from '../api.js';
 import { escapeHtml, escapeAttr } from '../utils.js';
 
+function formatInterval(secs) {
+    const n = Number(secs);
+    if (!Number.isFinite(n) || n <= 0) return 'Unknown interval';
+    if (n < 60) return `Every ${n} sec`;
+    if (n < 3600) return `Every ${Math.round(n / 60)} min`;
+    if (n < 86400) return `Every ${Math.round(n / 3600)} hr`;
+    return `Every ${Math.round(n / 86400)} day(s)`;
+}
+
+function formatClock(ts, fallback) {
+    if (!ts) return fallback;
+    const date = new Date(ts);
+    if (Number.isNaN(date.getTime())) return fallback;
+    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function formatLastCheck(ts) {
+    if (!ts) return 'No checks yet';
+    const date = new Date(ts);
+    if (Number.isNaN(date.getTime())) return 'No checks yet';
+    const diffSec = Math.max(0, Math.round((Date.now() - date.getTime()) / 1000));
+    if (diffSec < 60) return `${diffSec}s ago`;
+    if (diffSec < 3600) return `${Math.round(diffSec / 60)}m ago`;
+    if (diffSec < 86400) return `${Math.round(diffSec / 3600)}h ago`;
+    return date.toLocaleString();
+}
+
+function normalizeLogs(logs) {
+    if (!Array.isArray(logs)) return [];
+    return logs.filter(l => l && typeof l === 'object');
+}
+
 function getOutageIncidents(logs) {
     const incidents = [];
     let currentIncident = null;
-    
+
     // Scan chronological order (oldest first)
     const chronoLogs = [...logs].reverse();
-    
+
     for (let i = 0; i < chronoLogs.length; i++) {
         const log = chronoLogs[i];
         if (!log.is_up) {
@@ -34,15 +66,16 @@ function getOutageIncidents(logs) {
     if (currentIncident) {
         incidents.push(currentIncident);
     }
-    
+
     // Sort so most recent outage is first
     return incidents.reverse();
 }
 
 export function renderUptime(container) {
-    const monitors = store.monitors || [];
+    const monitors = Array.isArray(store.monitors) ? store.monitors : [];
+    const isAdmin = Boolean(store.currentUser?.is_admin);
     window.expandedUptimeMonitors = window.expandedUptimeMonitors || [];
-    
+
     container.innerHTML = `
         <div class="view-content-inner">
             <div class="header-section" style="display: flex; justify-content: space-between; align-items: flex-end;">
@@ -50,7 +83,7 @@ export function renderUptime(container) {
                     <h1>Uptime Monitoring</h1>
                     <p>Track availability, latency history, and performance of critical endpoints in real-time.</p>
                 </div>
-                <button class="btn btn-primary" id="btn-add-monitor">+ Add Monitor</button>
+                ${isAdmin ? '<button class="btn btn-primary" id="btn-add-monitor">+ Add Monitor</button>' : ''}
             </div>
 
             ${monitors.length === 0 ? `
@@ -68,9 +101,9 @@ export function renderUptime(container) {
                                     <input type="checkbox" id="uptime-header-checkbox" style="cursor: pointer; width: 16px; height: 16px;">
                                 </th>
                                 <th style="width: 320px;">Name</th>
-                                <th style="width: 280px;">Last Issue</th>
-                                <th style="width: 100px;">Assignee</th>
-                                <th style="width: 80px;">Alerts</th>
+                                <th style="width: 240px;">Status &amp; Last Check</th>
+                                <th style="width: 110px;">Avg Latency</th>
+                                <th style="width: 110px;">24h Uptime</th>
                                 <th style="padding-right: 24px;">Uptime History (Last 24h)</th>
                             </tr>
                         </thead>
@@ -80,7 +113,20 @@ export function renderUptime(container) {
                                 const isDown = m.status === 'down';
                                 const isPending = !m.status || m.status === 'unknown';
                                 const isExpanded = window.expandedUptimeMonitors.includes(m.id);
-                                
+                                const recent = normalizeLogs(m.recent_logs);
+                                const history = recent.slice(0, 42).reverse();
+                                const scheme = /^https:\/\//i.test(String(m.url || '')) ? 'https' : 'http';
+                                const avgLatency = m.avg_latency_ms != null && Number.isFinite(Number(m.avg_latency_ms)) ? `${Math.round(Number(m.avg_latency_ms))}ms` : '—';
+                                const uptime = m.uptime_percent_24h != null && Number.isFinite(Number(m.uptime_percent_24h)) ? `${Number(m.uptime_percent_24h).toFixed(2)}%` : '—';
+                                const uptimeColor = m.uptime_percent_24h != null && Number(m.uptime_percent_24h) >= 99 ? 'var(--success)' : (m.uptime_percent_24h != null && Number(m.uptime_percent_24h) >= 90 ? 'var(--accent)' : (m.uptime_percent_24h != null ? 'var(--error)' : 'var(--text-secondary)'));
+                                const lastCheckLabel = formatLastCheck(m.last_check);
+                                const statusLabel = isUp ? 'Operational' : (isDown ? 'Downtime detected' : 'Pending first check');
+                                const statusDetail = isUp
+                                    ? `Last check ${escapeHtml(lastCheckLabel)}${m.last_status_code ? ` · HTTP ${escapeHtml(m.last_status_code)}` : ''}`
+                                    : (isDown
+                                        ? `Last check ${escapeHtml(lastCheckLabel)}${m.last_status_code ? ` · HTTP ${escapeHtml(m.last_status_code)}` : ''}`
+                                        : 'Waiting for first ping cycle');
+
                                 return `
                                     <tr id="row-${escapeAttr(m.id)}" class="uptime-monitor-row" data-monitor-id="${escapeAttr(m.id)}" style="cursor: pointer; transition: background 0.2s;">
                                         <td style="padding: 16px 24px; vertical-align: middle;">
@@ -90,58 +136,50 @@ export function renderUptime(container) {
                                             <div style="font-weight: 800; font-size: 14px; color: var(--text-primary);">${escapeHtml(m.name)}</div>
                                             <div style="display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 11px; margin-top: 4px; font-weight: 600;">
                                                 <span style="display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; border-radius: 3px; background: ${isUp ? 'rgba(0,184,148,0.1)' : (isDown ? 'rgba(230,57,70,0.1)' : 'rgba(255,255,255,0.05)')}; color: ${isUp ? '#00b894' : (isDown ? '#e63946' : 'var(--text-secondary)')}; font-size: 9px;">■</span>
-                                                <span>http</span>
+                                                <span>${scheme}</span>
                                                 <span style="opacity: 0.5;">|</span>
                                                 <span style="font-family: 'Roboto Mono', monospace; font-size: 10px;">${escapeHtml(m.url)}</span>
                                                 <span style="opacity: 0.5;">|</span>
-                                                <span>Every ${m.interval_secs / 60 || 1} min</span>
+                                                <span>${escapeHtml(formatInterval(m.interval_secs))}</span>
                                             </div>
                                         </td>
                                         <td style="vertical-align: middle;">
                                             <div style="display: flex; align-items: center; gap: 8px;">
                                                 <span style="font-size: 13px;">${isUp ? '🟢' : (isDown ? '🚨' : '🟡')}</span>
                                                 <span style="font-weight: 800; font-size: 12px; color: ${isUp ? 'var(--text-primary)' : (isDown ? 'var(--error)' : 'var(--text-secondary)')};">
-                                                    ${isUp ? 'Operational status' : (isDown ? 'Downtime detected for ' + escapeHtml(m.url) : 'Initializing monitor...')}
+                                                    ${statusLabel}
                                                 </span>
                                             </div>
                                             <div style="font-size: 11px; color: var(--text-secondary); margin-top: 4px; font-weight: 600; padding-left: 21px;">
-                                                ${isUp ? 'All checks successful' : (isDown ? 'Last seen just now' : 'Waiting for first ping cycle')}
+                                                ${statusDetail}
                                             </div>
                                         </td>
-                                        <td style="vertical-align: middle; font-weight: 700; color: var(--text-secondary); font-size: 12px;">—</td>
-                                        <td style="vertical-align: middle; font-weight: 700; color: var(--text-secondary); font-size: 12px;">—</td>
+                                        <td style="vertical-align: middle; font-weight: 700; color: var(--text-secondary); font-size: 12px;">${escapeHtml(avgLatency)}</td>
+                                        <td style="vertical-align: middle; font-weight: 700; color: ${uptimeColor}; font-size: 12px;">${escapeHtml(uptime)}</td>
                                         <td style="vertical-align: middle; padding-right: 24px;">
                                             <div style="display: flex; flex-direction: column; gap: 6px; align-items: flex-end; width: 100%;">
                                                 <div style="display: flex; justify-content: space-between; width: 100%; max-width: 320px; font-size: 9px; color: var(--text-secondary); font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase;">
-                                                    <span>24h ago</span>
-                                                    <span>12h ago</span>
+                                                    <span>${escapeHtml(history.length ? formatClock(history[0].timestamp, 'Oldest') : '24h ago')}</span>
+                                                    <span>${escapeHtml(history.length ? formatClock(history[history.length - 1].timestamp, 'Latest') : 'now')}</span>
                                                     <span style="color: var(--accent); font-weight: 900;" id="chevron-${escapeAttr(m.id)}">${isExpanded ? '«' : '»'}</span>
                                                 </div>
                                                 <div style="display: flex; gap: 2px; width: 100%; max-width: 320px; height: 28px; background: rgba(0, 0, 0, 0.15); padding: 3px; border-radius: 6px; border: 1px solid var(--border); box-sizing: border-box; align-items: center;">
-                                                    ${Array.from({ length: 42 }).map((_, idx) => {
-                                                        let color = 'var(--success)';
-                                                        let opacity = 0.7 + (idx % 5) * 0.06;
-                                                        let pattern = '';
-                                                        let titleText = 'Operational';
-                                                        
-                                                        if (isDown) {
-                                                            const segmentUp = (idx < 8 || idx > 26);
-                                                            color = segmentUp ? 'var(--success)' : 'var(--error)';
-                                                            opacity = segmentUp ? opacity : 0.9;
-                                                            pattern = segmentUp ? '' : 'background-image: repeating-linear-gradient(45deg, transparent, transparent 2px, rgba(255,255,255,0.15) 2px, rgba(255,255,255,0.15) 4px);';
-                                                            titleText = segmentUp ? 'Operational' : 'Downtime Detected';
-                                                        } else if (isPending) {
-                                                            color = 'rgba(255,255,255,0.1)';
-                                                            opacity = 0.3;
-                                                            titleText = 'Pending Initial Ping';
-                                                        }
-                                                        
-                                                        return `<div style="flex: 1; height: 100%; background-color: ${color}; border-radius: 1.5px; opacity: ${opacity}; ${pattern}" title="${titleText}"></div>`;
+                                                    ${history.length === 0 ? Array.from({ length: 42 }).map(() =>
+                                                        `<div style="flex: 1; height: 100%; background-color: rgba(255,255,255,0.08); border-radius: 1.5px; opacity: 0.5;" title="Pending initial ping"></div>`
+                                                    ).join('') : history.map(l => {
+                                                        const up = l.is_up === true || l.is_up === 1;
+                                                        const color = up ? 'var(--success)' : 'var(--error)';
+                                                        const latency = Number(l.latency_ms);
+                                                        const opacity = up ? Math.min(1, 0.65 + (Number.isFinite(latency) ? Math.min(latency, 500) / 2000 : 0)) : 0.95;
+                                                        const ts = l.timestamp ? new Date(l.timestamp).toLocaleString() : '';
+                                                        const code = l.status_code || 'Timeout';
+                                                        const titleText = `${ts} · ${up ? 'Up' : 'Down'} · ${Number.isFinite(latency) ? latency + 'ms' : '—'} · ${code}`;
+                                                        return `<div style="flex: 1; height: 100%; background-color: ${color}; border-radius: 1.5px; opacity: ${opacity.toFixed(2)};" title="${escapeAttr(titleText)}"></div>`;
                                                     }).join('')}
                                                 </div>
                                                 <div style="display: flex; justify-content: space-between; width: 100%; max-width: 320px; font-size: 10px; color: var(--text-secondary); font-weight: 800; margin-top: 2px;">
-                                                    <span style="cursor: pointer; color: var(--error);" data-uptime-action="delete" data-monitor-id="${escapeAttr(m.id)}">Delete Monitor</span>
-                                                    <span>AVG: ${isPending ? '—' : '42ms'}</span>
+                                                    ${isAdmin ? `<span style="cursor: pointer; color: var(--error);" data-uptime-action="delete" data-monitor-id="${escapeAttr(m.id)}">Delete Monitor</span>` : '<span></span>'}
+                                                    <span>${history.length ? `${history.length} checks shown` : 'Waiting for data'}</span>
                                                 </div>
                                             </div>
                                         </td>
@@ -218,12 +256,12 @@ window.toggleAllUptimeCheckbox = (headerCb) => {
 window.updateUptimeSelection = () => {
     const table = document.querySelector('.issue-table');
     if (!table) return;
-    
+
     const checkboxes = table.querySelectorAll('tbody input[type="checkbox"]');
     const checked = Array.from(checkboxes).filter(cb => cb.checked);
     const bulkBar = document.getElementById('uptime-bulk-bar');
     const bulkCount = document.getElementById('uptime-bulk-count');
-    
+
     if (!bulkBar || !bulkCount) return;
 
     if (checked.length > 0) {
@@ -236,7 +274,7 @@ window.updateUptimeSelection = () => {
         bulkBar.style.pointerEvents = 'none';
         bulkBar.style.transform = 'translateX(-50%) translateY(100px)';
     }
-    
+
     // update header checkbox state
     const headerCb = table.querySelector('thead input[type="checkbox"]');
     if (headerCb) {
@@ -257,10 +295,14 @@ window.bulkDeleteMonitors = async () => {
     if (!table) return;
     const checkboxes = table.querySelectorAll('tbody input[type="checkbox"]');
     const checkedIds = Array.from(checkboxes).filter(cb => cb.checked).map(cb => cb.getAttribute('data-id'));
-    
+
     if (checkedIds.length === 0) return;
-    
+
     if (confirm(`Are you sure you want to permanently delete these ${checkedIds.length} monitors?`)) {
+        if (!store.currentUser?.is_admin) {
+            alert('Administrator privileges required.');
+            return;
+        }
         // Hide bar immediately
         const bulkBar = document.getElementById('uptime-bulk-bar');
         if (bulkBar) {
@@ -268,9 +310,11 @@ window.bulkDeleteMonitors = async () => {
             bulkBar.style.pointerEvents = 'none';
             bulkBar.style.transform = 'translateX(-50%) translateY(100px)';
         }
-        
-        await Promise.all(checkedIds.map(id => api(`/api/uptime/${encodeURIComponent(id)}`, { method: 'DELETE' })));
+
+        const results = await Promise.all(checkedIds.map(id => api(`/api/uptime/${encodeURIComponent(id)}`, { method: 'DELETE' })));
+        const failed = results.filter(r => r.status !== 200 && r.status !== 204).length;
         await refreshData();
+        if (failed > 0) alert(`Failed to delete ${failed} of ${checkedIds.length} monitor(s).`);
     }
 };
 
@@ -304,11 +348,16 @@ window.toggleMonitorExpand = async (id) => {
         `;
         row.parentNode.insertBefore(detailRow, row.nextSibling);
 
-        const { data: logs } = await api(`/api/uptime/${encodeURIComponent(id)}/logs`);
+        const res = await api(`/api/uptime/${encodeURIComponent(id)}/logs`);
         const container = document.getElementById(`logs-container-${id}`);
         if (!container) return;
+        if (res.status !== 200) {
+            container.innerHTML = `<div style="padding: 12px 20px; background: var(--bg-sub); border-radius: 8px; border: 1px solid var(--border); color: var(--error); font-size: 12px; font-weight: 700;">Failed to load telemetry logs${res.error ? `: ${escapeHtml(res.error)}` : ''}.</div>`;
+            return;
+        }
+        const logs = normalizeLogs(res.data);
 
-        if (!logs || logs.length === 0) {
+        if (logs.length === 0) {
             container.innerHTML = `
                 <div style="display: flex; align-items: center; gap: 16px; padding: 12px 20px; background: var(--bg-sub); border-radius: 8px; border: 1px solid var(--border);">
                     <span style="font-size: 16px;">📡</span>
@@ -324,10 +373,6 @@ window.toggleMonitorExpand = async (id) => {
         window.uptimeLogsCache = window.uptimeLogsCache || {};
         window.uptimeLogsCache[id] = logs;
 
-        const total = logs.length;
-        const upCount = logs.filter(l => l.is_up).length;
-        const avgLat = Math.round(logs.reduce((acc, l) => acc + l.latency_ms, 0) / total);
-        const maxLat = Math.max(...logs.map(l => l.latency_ms));
         container.innerHTML = `
             <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px;">
                 <div class="card" style="background: var(--bg-sub); padding: 16px; display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--border); border-radius: 12px;">
@@ -365,11 +410,11 @@ window.toggleMonitorExpand = async (id) => {
                             </div>
                         </div>
                     </div>
-                    
+
                     <div style="font-size: 11px; color: var(--text-secondary); margin-bottom: 12px; height: 16px; font-weight: 700;">
                         Telemetry Inspector: <span id="hover-stat-${escapeAttr(id)}" style="color: var(--accent); font-weight: 600;">Move cursor over any bar below...</span>
                     </div>
-                    
+
                     <div id="chart-container-${escapeAttr(id)}" style="width: 100%; min-width: 0; overflow: hidden;">
                         <!-- Rendered Chart -->
                     </div>
@@ -382,7 +427,7 @@ window.toggleMonitorExpand = async (id) => {
                             <!-- Rendered Dynamically -->
                         </div>
                     </div>
-                    
+
                     <div style="border-top: 1px solid var(--border); padding-top: 16px;">
                         <div class="text-secondary" style="font-size: 11px; font-weight: 800; margin-bottom: 12px; letter-spacing: 0.05em; text-transform: uppercase;">Recent Pings</div>
                         <div id="pings-container-${escapeAttr(id)}" style="display: flex; flex-direction: column; gap: 8px; overflow-y: auto; max-height: 156px;">
@@ -418,7 +463,7 @@ window.renderUptimeChart = (id, period) => {
     // Apply category type filter (all, errors, slow)
     window.uptimeActiveFilter = window.uptimeActiveFilter || {};
     const activeFilter = window.uptimeActiveFilter[id] || 'all';
-    
+
     let filteredLogs = [...logs];
     if (activeFilter === 'errors') {
         filteredLogs = filteredLogs.filter(l => !l.is_up);
@@ -441,7 +486,7 @@ window.renderUptimeChart = (id, period) => {
 
     // Sort chronologically (oldest to newest) to display left-to-right
     const slicedLogs = [...filteredLogs].reverse();
-    const maxLat = Math.max(...logs.map(l => l.latency_ms), 200);
+    const maxLat = Math.max(...logs.map(l => Number(l.latency_ms) || 0), 200);
 
     // Calculate active subset stats dynamically based on the active timeframe
     const activeTotal = slicedLogs.length;
@@ -455,9 +500,9 @@ window.renderUptimeChart = (id, period) => {
     const latestEl = document.getElementById(`stat-latest-${id}`);
 
     if (activeTotal > 0) {
-        const activeUpCount = slicedLogs.filter(l => l.is_up).length;
-        const activeAvgLat = Math.round(slicedLogs.reduce((acc, l) => acc + l.latency_ms, 0) / activeTotal);
-        const activeMaxLat = Math.max(...slicedLogs.map(l => l.latency_ms), 0);
+        const activeUpCount = slicedLogs.filter(l => l.is_up === true || l.is_up === 1).length;
+        const activeAvgLat = Math.round(slicedLogs.reduce((acc, l) => acc + (Number(l.latency_ms) || 0), 0) / activeTotal);
+        const activeMaxLat = Math.max(...slicedLogs.map(l => Number(l.latency_ms) || 0), 0);
         const activeUptimePercent = Math.round((activeUpCount / activeTotal) * 100);
 
         if (slaEl) {
@@ -563,10 +608,11 @@ window.renderUptimeChart = (id, period) => {
     container.innerHTML = `
         <div style="display: flex; gap: 4px; height: 120px; align-items: flex-end; padding-bottom: 8px; border-bottom: 1px solid var(--border); ${scrollStyle}">
             ${slicedLogs.map(l => {
-                const height = Math.min(100, (l.latency_ms / maxLat) * 100);
-                const barColor = l.is_up ? 'var(--accent)' : 'var(--error)';
+                const latency = Number(l.latency_ms) || 0;
+                const height = Math.max(6, Math.min(100, (latency / maxLat) * 100));
+                const barColor = (l.is_up === true || l.is_up === 1) ? 'var(--accent)' : 'var(--error)';
                 return `
-                    <div class="uptime-chart-bar" data-monitor-id="${escapeAttr(id)}" data-latency="${escapeAttr(l.latency_ms)}" data-status="${escapeAttr(l.status_code || 0)}" data-timestamp="${escapeAttr(l.timestamp)}" style="${barWidthStyle} height: ${Math.max(6, height)}%; background: ${barColor}; border-radius: 3px 3px 0 0; opacity: 0.7; transition: all 0.2s; cursor: pointer;"></div>
+                    <div class="uptime-chart-bar" data-monitor-id="${escapeAttr(id)}" data-latency="${escapeAttr(latency)}" data-status="${escapeAttr(l.status_code || 0)}" data-timestamp="${escapeAttr(l.timestamp)}" style="${barWidthStyle} height: ${Math.max(6, height)}%; background: ${barColor}; border-radius: 3px 3px 0 0; opacity: 0.7; transition: all 0.2s; cursor: pointer;"></div>
                 `;
             }).join('')}
         </div>
@@ -668,11 +714,11 @@ window.openAddMonitorModal = () => {
                     <p class="text-secondary" style="font-size: 13px;">Specify the parameters of your service. Our async Uptime Engine will ping it at the chosen interval and alert alerting channels on any down status change.</p>
                     <div>
                         <label class="text-secondary font-bold" style="font-size: 11px; display: block; margin-bottom: 6px;">MONITOR NAME</label>
-                        <input type="text" id="m-name" class="search-input" style="width: 100%" placeholder="e.g. Google Search Service">
+                        <input type="text" id="m-name" class="search-input" style="width: 100%" placeholder="e.g. Public API">
                     </div>
                     <div>
                         <label class="text-secondary font-bold" style="font-size: 11px; display: block; margin-bottom: 6px;">ENDPOINT URL (HTTP/HTTPS)</label>
-                        <input type="text" id="m-url" class="search-input" style="width: 100%" placeholder="e.g. https://www.google.com">
+                        <input type="text" id="m-url" class="search-input" style="width: 100%" placeholder="https://api.example.com/health">
                     </div>
                     <div>
                         <label class="text-secondary font-bold" style="font-size: 11px; display: block; margin-bottom: 6px;">ASSIGN TO PROJECT</label>
@@ -702,17 +748,17 @@ window.openAddMonitorModal = () => {
                     const name = content.querySelector('#m-name').value;
                     const url = content.querySelector('#m-url').value;
                     const project_id = content.querySelector('#m-project').value;
-                    const interval_secs = parseInt(content.querySelector('#m-interval').value);
+                    const interval_secs = parseInt(content.querySelector('#m-interval').value, 10);
                     if (name && url && project_id) {
-                        const { status } = await api('/api/uptime', { 
-                            method: 'POST', 
-                            body: JSON.stringify({ name, url, project_id, interval_secs }) 
+                        const res = await api('/api/uptime', {
+                            method: 'POST',
+                            body: JSON.stringify({ name, url, project_id, interval_secs })
                         });
-                        if (status === 201) {
+                        if (res.status === 200 || res.status === 201) {
                             window.dispatchEvent(new CustomEvent('close-modal'));
                             await refreshData();
                         } else {
-                            alert('Failed to create monitor. Please check your admin privileges.');
+                            alert(`Failed to create monitor${res.error ? `: ${res.error}` : ''}.`);
                         }
                     } else {
                         alert('Please fill out all fields.');
@@ -724,12 +770,16 @@ window.openAddMonitorModal = () => {
 };
 
 window.deleteMonitor = async (id) => {
+    if (!store.currentUser?.is_admin) {
+        alert('Administrator privileges required.');
+        return;
+    }
     if (confirm('Are you sure you want to permanently delete this uptime monitor?')) {
-        const { status } = await api(`/api/uptime/${encodeURIComponent(id)}`, { method: 'DELETE' });
-        if (status === 200) {
+        const res = await api(`/api/uptime/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        if (res.status === 200 || res.status === 204) {
             await refreshData();
         } else {
-            alert('Failed to delete monitor. Administrator privileges required.');
+            alert(`Failed to delete monitor${res.error ? `: ${res.error}` : ''}.`);
         }
     }
 };

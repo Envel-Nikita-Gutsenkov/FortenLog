@@ -50,10 +50,10 @@ pub fn normalize_os_name(raw: Option<&str>) -> String {
         return String::new();
     }
     let l = s.to_ascii_lowercase();
-    if l.contains("win") {
-        "Windows".to_string()
-    } else if l.contains("mac") || l.contains("darwin") || l.contains("osx") || l.contains("os x") {
+    if l.contains("darwin") || l.contains("mac") || l.contains("osx") || l.contains("os x") {
         "macOS".to_string()
+    } else if l.starts_with("win") || l == "windows" {
+        "Windows".to_string()
     } else if l.contains("linux") || l.contains("ubuntu") {
         "Linux".to_string()
     } else {
@@ -130,19 +130,6 @@ pub(super) fn json_u64(props: &Map<String, Value>, key: &str) -> Option<i64> {
     })
 }
 
-pub(super) fn json_i64_any(props: &Map<String, Value>, key: &str) -> Option<i64> {
-    props.get(key).and_then(|v| {
-        if let Some(n) = v.as_i64() {
-            Some(n)
-        } else if let Some(f) = v.as_f64() {
-            if f.is_finite() { Some(f as i64) } else { None }
-        } else if let Some(s) = v.as_str() {
-            s.trim().parse::<i64>().ok()
-        } else {
-            None
-        }
-    })
-}
 
 pub(super) fn json_string(props: &Map<String, Value>, key: &str) -> Option<String> {
     props.get(key).and_then(|v| {
