@@ -90,7 +90,7 @@ export function renderIssueList(container) {
                     <div class="issue-main">
                         <div class="issue-title-row">
                             <span class="issue-status-dot status-${key}" title="${escapeAttr(status)}" aria-hidden="true"></span>
-                            <span class="issue-title">${escapeHtml(i.title)}</span>
+                            <span class="issue-title" title="${escapeAttr(i.title)}">${escapeHtml(i.title)}</span>
                             ${i.is_suppressed ? '<span class="issue-flag issue-flag-suppressed">SUPPRESSED</span>' : ''}
                             ${i.resolved_in_version ? `<span class="issue-flag issue-flag-version">${escapeHtml(i.resolved_in_version)}</span>` : ''}
                             ${store.currentProjectId === 'all' ? `<span class="issue-flag issue-flag-project">${escapeHtml(project ? project.id : i.project_id)}</span>` : ''}
