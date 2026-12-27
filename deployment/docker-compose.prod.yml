@@ -5,6 +5,9 @@ services:
     build:
       context: ..
       dockerfile: Dockerfile
+      args:
+        FORTENLOG_GIT_COMMIT: ${FORTENLOG_GIT_COMMIT:-}
+        FORTENLOG_BUILD_DATE: ${FORTENLOG_BUILD_DATE:-}
     container_name: fortenlog_app
     restart: always
     # Main application container: unprivileged, immutable rootfs, no capabilities.

@@ -1,7 +1,7 @@
 import { api } from '../api.js';
 import { bufferToBase64, base64ToBuffer, escapeHtml, escapeAttr } from '../utils.js';
 import { store } from '../store.js';
-import { initLang, setLang, syncDocumentLang, normalizeLangValue } from './dashboard/i18n.js';
+import { initLang, setLang, syncDocumentLang, normalizeLangValue, t } from './dashboard/i18n.js';
 
 export async function renderSettings(container) {
     let settings = {
@@ -32,116 +32,122 @@ export async function renderSettings(container) {
         ? initLang(savedLanguage)
         : (settings.ui_language ? initLang(normalizeLangValue(settings.ui_language)) : initLang());
 
+    const tr = (key, vars = {}) => escapeHtml(t(key, vars, currentLanguage));
+    const unknownLabel = t('settings.unknown', {}, currentLanguage);
+    const softwareVersion = settings._software_version || unknownLabel;
+    const buildCommit = settings._build_commit || unknownLabel;
+    const buildDate = settings._build_date || unknownLabel;
+    const commitIsHash = /^[0-9a-f]{7,40}$/i.test(buildCommit);
+
     container.innerHTML = `
         <div class="view-content-inner" style="max-width: 1400px; padding: 32px; display: flex; flex-direction: column; gap: 32px;">
             <div class="header-section" style="border-bottom: 1px solid var(--border); padding-bottom: 24px;">
-                <h1 style="margin: 0; font-size: 26px; font-weight: 800;">Server Settings</h1>
-                <p style="color: var(--text-secondary); margin: 6px 0 0 0; font-size: 13px;">Manage global telemetry rules, stability target thresholds, and system-wide alerting notification channels.</p>
+                <h1 style="margin: 0; font-size: 26px; font-weight: 800;">${tr('settings.title')}</h1>
+                <p style="color: var(--text-secondary); margin: 6px 0 0 0; font-size: 13px;">${tr('settings.subtitle')}</p>
             </div>
             
             <div style="display: flex; flex-direction: column; gap: 24px;">
                 <!-- Global Analytics Settings -->
                 <div class="card" style="padding: 24px; border-radius: 16px;">
-                    <div style="font-size: 16px; font-weight: 800; color: var(--accent); margin-bottom: 16px; letter-spacing: 0.5px;">GLOBAL ANALYTICS CONFIGURATION</div>
+                    <div class="settings-section-title">${tr('settings.analyticsSection')}</div>
                     <div style="display: grid; grid-template-columns: 1fr 2fr; gap: 40px; align-items: center; flex-wrap: wrap;">
                         <div>
-                            <label class="text-secondary font-bold" style="font-size: 12px; display: block; margin-bottom: 8px;">MINIMUM STABILITY TARGET (%)</label>
+                            <label class="text-secondary font-bold" style="font-size: 12px; display: block; margin-bottom: 8px;">${tr('settings.stabilityTargetLabel')}</label>
                             <div style="display: flex; align-items: center; gap: 12px;">
                                 <input type="number" id="stability-target" class="code-block" style="width: 100px; height: 44px; padding: 0 16px; font-weight: 800; color: var(--text); background: var(--bg-sub); border: 1px solid var(--border);" 
                                        value="${escapeAttr(stabilityTarget)}" step="0.1" min="0" max="100">
                                 <span style="font-weight: 800; color: var(--text-secondary);">%</span>
                             </div>
                         </div>
-                        <p class="text-secondary" style="font-size: 13px; line-height: 1.5; margin: 0;">Releases with crash-free rates below this value will be flagged as <b style="color:var(--error)">CRITICAL</b> in the Analytics dashboard. Recommended: 99.5%.</p>
+                        <p class="text-secondary" style="font-size: 13px; line-height: 1.5; margin: 0;">${tr('settings.stabilityHint')}</p>
                     </div>
-                    <button class="btn btn-primary" id="btn-apply-analytics-settings" style="margin-top: 24px; height: 44px; padding: 0 24px; font-weight: 700; font-size: 13px;">Apply Thresholds</button>
+                    <button class="btn btn-primary" id="btn-apply-analytics-settings" style="margin-top: 24px; height: 44px; padding: 0 24px; font-weight: 700; font-size: 13px;">${tr('settings.applyThresholds')}</button>
                 </div>
 
                 <!-- Interface language -->
                 <div class="card" style="padding: 24px; border-radius: 16px;">
-                    <div style="font-size: 16px; font-weight: 800; color: var(--accent); margin-bottom: 16px; letter-spacing: 0.5px;">INTERFACE LANGUAGE</div>
+                    <div class="settings-section-title">${tr('settings.languageSection')}</div>
                     <div style="display: flex; gap: 16px; align-items: center; flex-wrap: wrap;">
                         <select id="settings-language" class="search-input" style="max-width: 260px; height: 44px;">
                             <option value="en"${currentLanguage === 'en' ? ' selected' : ''}>English</option>
                             <option value="ru"${currentLanguage === 'ru' ? ' selected' : ''}>Русский</option>
                         </select>
-                        <p class="text-secondary" style="font-size: 13px; margin: 0;">Applies to the localized Dashboard Builder and interface language metadata. Default: English.</p>
+                        <p class="text-secondary" style="font-size: 13px; margin: 0;">${tr('settings.languageHint')}</p>
                     </div>
                 </div>
 
                 <!-- Notifications -->
                 <div class="card" style="padding: 24px; border-radius: 16px;">
-                    <div style="font-size: 16px; font-weight: 800; color: var(--accent); margin-bottom: 16px; letter-spacing: 0.5px;">GLOBAL ALERTING CHANNELS</div>
+                    <div class="settings-section-title">${tr('settings.alertingSection')}</div>
                     <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 24px;">
-                        <div class="stat-card" style="background: var(--bg-sub); border: 1px solid var(--border); padding: 24px; border-radius: 12px; position: relative;">
+                        <div class="stat-card" style="background: var(--bg-sub); border: 1px solid var(--border); padding: 24px; border-radius: 12px; position: relative; display: flex; flex-direction: column;">
                             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
                                 <div style="display: flex; align-items: center; gap: 10px;">
                                     <svg style="width: 18px; height: 18px; color: var(--accent);"><use href="#icon-refresh"></use></svg>
-                                    <span class="font-bold">Email (SMTP)</span>
+                                    <span class="font-bold">${tr('settings.emailTitle')}</span>
                                 </div>
                                 <label class="switch">
                                     <input type="checkbox" class="channel-toggle" data-channel="email" ${settings.alert_channel_email === "true" ? "checked" : ""}>
                                     <span class="slider round"></span>
                                 </label>
                             </div>
-                            <p class="text-secondary" style="font-size: 12px; margin-bottom: 16px;">Critical anomaly reports sent to configured master address.</p>
-                            <button class="btn btn-sm configure-channel" data-channel="email">Configure SMTP</button>
+                            <p class="text-secondary" style="font-size: 12px; margin: 0 0 16px 0; flex: 1;">${tr('settings.emailDesc')}</p>
+                            <button class="btn btn-sm configure-channel" data-channel="email" style="align-self: flex-start;">${tr('settings.emailConfigure')}</button>
                         </div>
-                        <div class="stat-card" style="background: var(--bg-sub); border: 1px solid var(--border); padding: 24px; border-radius: 12px;">
+                        <div class="stat-card" style="background: var(--bg-sub); border: 1px solid var(--border); padding: 24px; border-radius: 12px; display: flex; flex-direction: column;">
                             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
                                 <div style="display: flex; align-items: center; gap: 10px;">
                                     <svg style="width: 18px; height: 18px; color: #36C5F0;"><use href="#icon-activity"></use></svg>
-                                    <span class="font-bold">Slack</span>
+                                    <span class="font-bold">${tr('settings.slackTitle')}</span>
                                 </div>
                                 <label class="switch">
                                     <input type="checkbox" class="channel-toggle" data-channel="slack" ${settings.alert_channel_slack === "true" ? "checked" : ""}>
                                     <span class="slider round"></span>
                                 </label>
                             </div>
-                            <p class="text-secondary" style="font-size: 12px; margin-bottom: 16px;">Post alerts to team channels via Incoming Webhooks.</p>
-                            <button class="btn btn-sm configure-channel" data-channel="slack">Connect Workspace</button>
+                            <p class="text-secondary" style="font-size: 12px; margin: 0 0 16px 0; flex: 1;">${tr('settings.slackDesc')}</p>
+                            <button class="btn btn-sm configure-channel" data-channel="slack" style="align-self: flex-start;">${tr('settings.slackConnect')}</button>
                         </div>
-                        <div class="stat-card" style="background: var(--bg-sub); border: 1px solid var(--border); padding: 24px; border-radius: 12px;">
+                        <div class="stat-card" style="background: var(--bg-sub); border: 1px solid var(--border); padding: 24px; border-radius: 12px; display: flex; flex-direction: column;">
                             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
                                 <div style="display: flex; align-items: center; gap: 10px;">
                                     <svg style="width: 18px; height: 18px; color: #f39c12;"><use href="#icon-layout"></use></svg>
-                                    <span class="font-bold">Webhook</span>
+                                    <span class="font-bold">${tr('settings.webhookTitle')}</span>
                                 </div>
                                 <label class="switch">
                                     <input type="checkbox" class="channel-toggle" data-channel="webhook" ${settings.alert_channel_webhook === "true" ? "checked" : ""}>
                                     <span class="slider round"></span>
                                 </label>
                             </div>
-                            <p class="text-secondary" style="font-size: 12px; margin-bottom: 16px;">Send raw event payloads to custom HTTP endpoints.</p>
-                            <button class="btn btn-sm configure-channel" data-channel="webhook">Setup Endpoint</button>
+                            <p class="text-secondary" style="font-size: 12px; margin: 0 0 16px 0; flex: 1;">${tr('settings.webhookDesc')}</p>
+                            <button class="btn btn-sm configure-channel" data-channel="webhook" style="align-self: flex-start;">${tr('settings.webhookSetup')}</button>
                         </div>
                     </div>
                 </div>
 
                 <!-- Software Version & Build Metadata -->
-                <div class="card" style="padding: 24px; border-radius: 16px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 20px; background: linear-gradient(135deg, rgba(93, 81, 232, 0.05) 0%, rgba(0, 184, 148, 0.05) 100%); border: 1px solid var(--border);">
-                    <div style="display: flex; align-items: center; gap: 16px;">
-                        <div style="width: 48px; height: 48px; border-radius: 12px; background: var(--accent-light); color: var(--accent); display: flex; align-items: center; justify-content: center; font-size: 20px;">
-                            💿
+                <div class="version-card card">
+                    <div class="version-card-brand">
+                        <div class="version-card-icon">
+                            <svg><use href="#icon-activity"></use></svg>
                         </div>
-                        <div>
-                            <div style="font-size: 14px; font-weight: 800; color: var(--text-primary);">FortenLog Telemetry Engine</div>
-                            <div style="font-size: 11px; color: var(--text-secondary); margin-top: 2px;">Production-grade microservices stability core.</div>
+                        <div class="version-card-text">
+                            <div class="version-card-title">${tr('settings.versionCardTitle')}</div>
+                            <div class="version-card-subtitle">${tr('settings.versionCardSubtitle')}</div>
                         </div>
                     </div>
-                    
-                    <div style="display: flex; gap: 32px; flex-wrap: wrap; font-size: 13px;">
-                        <div>
-                            <span style="color: var(--text-secondary); display: block; font-size: 10px; font-weight: 800; letter-spacing: 0.5px; text-transform: uppercase;">Software Version</span>
-                            <span style="font-family: 'Roboto Mono', monospace; font-weight: 800; color: var(--accent);">${escapeHtml(settings._software_version || 'unknown')}</span>
+                    <div class="version-card-meta">
+                        <div class="version-meta-item">
+                            <span class="version-meta-label">${tr('settings.versionSoftware')}</span>
+                            <span class="version-meta-value version-meta-accent">${escapeHtml(softwareVersion)}</span>
                         </div>
-                        <div>
-                            <span style="color: var(--text-secondary); display: block; font-size: 10px; font-weight: 800; letter-spacing: 0.5px; text-transform: uppercase;">Commit Signature</span>
-                            <span style="font-family: 'Roboto Mono', monospace; font-weight: 800; color: var(--text-primary); background: var(--bg-sub); padding: 2px 6px; border-radius: 4px; border: 1px solid var(--border);">${escapeHtml(settings._build_commit || 'unknown')}</span>
+                        <div class="version-meta-item">
+                            <span class="version-meta-label">${tr('settings.versionCommit')}</span>
+                            <span class="version-meta-value${commitIsHash ? ' version-meta-code' : ''}">${escapeHtml(buildCommit)}</span>
                         </div>
-                        <div>
-                            <span style="color: var(--text-secondary); display: block; font-size: 10px; font-weight: 800; letter-spacing: 0.5px; text-transform: uppercase;">Compilation/Update Date</span>
-                            <span style="font-family: 'Roboto Mono', monospace; font-weight: 800; color: var(--text-primary);">${escapeHtml(settings._build_date || 'unknown')}</span>
+                        <div class="version-meta-item">
+                            <span class="version-meta-label">${tr('settings.versionBuildDate')}</span>
+                            <span class="version-meta-value">${escapeHtml(buildDate)}</span>
                         </div>
                     </div>
                 </div>
@@ -153,7 +159,10 @@ export async function renderSettings(container) {
 
     const languageSelect = container.querySelector('#settings-language');
     if (languageSelect) {
-        languageSelect.addEventListener('change', () => window.saveInterfaceLanguage(languageSelect.value));
+        languageSelect.addEventListener('change', async () => {
+            await window.saveInterfaceLanguage(languageSelect.value);
+            await renderSettings(container);
+        });
     }
 
     container.querySelectorAll('.channel-toggle').forEach(cb => {
@@ -186,7 +195,7 @@ window.saveInterfaceLanguage = async (value) => {
 window.saveAnalyticsSettings = async () => {
     const target = parseFloat(document.getElementById('stability-target').value);
     if (!Number.isFinite(target) || target < 0 || target > 100) {
-        alert('Stability target must be a number between 0 and 100.');
+        alert(t('settings.stabilityInvalid', {}, getSettingsLang()));
         return;
     }
     localStorage.setItem('fortenlog_stability_target', String(target));
@@ -196,11 +205,21 @@ window.saveAnalyticsSettings = async () => {
     });
     if (res.status >= 200 && res.status < 300) {
         if (store.systemSettings) store.systemSettings.stability_target = String(target);
-        alert(`Stability target updated to ${target}%. Analytics views will reflect this change.`);
+        alert(t('settings.stabilityUpdated', { value: target }, getSettingsLang()));
     } else {
-        alert('Failed to save stability target: ' + (res.error || 'server rejected settings'));
+        alert(t('settings.stabilitySaveFailed', {
+            error: res.error || t('settings.serverRejected', {}, getSettingsLang())
+        }, getSettingsLang()));
     }
 };
+
+function getSettingsLang() {
+    try {
+        return normalizeLangValue(localStorage.getItem('fortenlog_ui_lang') || 'en');
+    } catch (_) {
+        return 'en';
+    }
+}
 
 
 export async function renderSecurityProfile(container) {
