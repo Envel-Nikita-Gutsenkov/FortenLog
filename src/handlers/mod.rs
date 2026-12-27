@@ -10,3 +10,4 @@ pub mod seed;
 pub mod explorer;
 pub mod export;
 pub mod api_keys;
+pub mod ai;

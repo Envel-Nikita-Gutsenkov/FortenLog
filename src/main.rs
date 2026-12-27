@@ -37,6 +37,7 @@ pub mod handlers {
     pub mod users;
     pub mod export;
     pub mod api_keys;
+    pub mod ai;
 }
 pub mod security;
 pub mod outbound;
@@ -379,6 +380,26 @@ fn build_router(state: Arc<AppState>) -> Router {
             .put(crate::handlers::api_keys::management::update_api_key))
         .route("/api/system/api-keys/:id/rotate",
             post(crate::handlers::api_keys::management::rotate_api_key))
+        // AI assistant (admin config + per-user chats/proposals/usage)
+        .route("/api/ai/config",
+            get(crate::handlers::ai::get_config).post(crate::handlers::ai::update_config))
+        .route("/api/ai/providers", get(crate::handlers::ai::get_providers))
+        .route("/api/ai/models",
+            get(crate::handlers::ai::get_models).post(crate::handlers::ai::list_models_handler))
+        .route("/api/ai/test", post(crate::handlers::ai::test_connection))
+        .route("/api/ai/status", get(crate::handlers::ai::get_status))
+        .route("/api/ai/usage", get(crate::handlers::ai::get_usage))
+        .route("/api/ai/chats",
+            get(crate::handlers::ai::list_chats).post(crate::handlers::ai::create_chat))
+        .route("/api/ai/chats/:id",
+            get(crate::handlers::ai::get_chat).delete(crate::handlers::ai::delete_chat))
+        .route("/api/ai/chats/:id/clear", post(crate::handlers::ai::clear_chat))
+        .route("/api/ai/chats/:id/messages",
+            get(crate::handlers::ai::get_messages).post(crate::handlers::ai::post_message))
+        .route("/api/ai/proposals", get(crate::handlers::ai::list_proposals))
+        .route("/api/ai/proposals/:id/accept", post(crate::handlers::ai::accept_proposal))
+        .route("/api/ai/proposals/:id/reject", post(crate::handlers::ai::reject_proposal))
+        .route("/api/ai/proposals/:id/revert", post(crate::handlers::ai::revert_proposal))
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::middleware::auth::auth_middleware))
         .layer(axum::middleware::from_fn(crate::middleware::auth::security_headers))
         .layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024));

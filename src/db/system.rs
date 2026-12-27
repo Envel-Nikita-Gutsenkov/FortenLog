@@ -57,6 +57,84 @@ impl DbManager {
         let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_login_history_username ON login_history(username)", []);
         let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_logs_timestamp ON audit_logs(timestamp)", []);
 
+        // AI assistant storage. Kept in dedicated tables so that AI config and
+        // encrypted credentials can never leak through /api/system/settings.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS ai_config (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                config_json TEXT NOT NULL,
+                api_key_enc TEXT,
+                github_token_enc TEXT,
+                updated_at TEXT,
+                updated_by TEXT
+            );
+            CREATE TABLE IF NOT EXISTS ai_chats (
+                id TEXT PRIMARY KEY,
+                username TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT 'New chat',
+                project_id TEXT,
+                summary TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_ai_chats_username ON ai_chats(username, updated_at DESC);
+            CREATE TABLE IF NOT EXISTS ai_messages (
+                id TEXT PRIMARY KEY,
+                chat_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL DEFAULT '',
+                tool_calls_json TEXT,
+                tool_call_id TEXT,
+                name TEXT,
+                tokens_in INTEGER DEFAULT 0,
+                tokens_out INTEGER DEFAULT 0,
+                cached_tokens INTEGER DEFAULT 0,
+                is_compacted INTEGER DEFAULT 0,
+                is_summary INTEGER DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_ai_messages_chat ON ai_messages(chat_id, created_at);
+            CREATE TABLE IF NOT EXISTS ai_usage (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL,
+                chat_id TEXT,
+                provider TEXT NOT NULL,
+                model TEXT NOT NULL,
+                prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                completion_tokens INTEGER NOT NULL DEFAULT 0,
+                cached_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+                total_tokens INTEGER NOT NULL DEFAULT 0,
+                kind TEXT NOT NULL DEFAULT 'chat',
+                success INTEGER NOT NULL DEFAULT 1,
+                error TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_ai_usage_created ON ai_usage(created_at);
+            CREATE INDEX IF NOT EXISTS idx_ai_usage_user ON ai_usage(username, created_at);
+            CREATE TABLE IF NOT EXISTS ai_proposals (
+                id TEXT PRIMARY KEY,
+                username TEXT NOT NULL,
+                chat_id TEXT,
+                kind TEXT NOT NULL,
+                dashboard_id TEXT,
+                dashboard_name TEXT,
+                project_id TEXT,
+                before_json TEXT,
+                after_json TEXT,
+                change_summary TEXT,
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at TEXT NOT NULL,
+                accepted_at TEXT,
+                rejected_at TEXT,
+                reverted_at TEXT,
+                expires_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_ai_proposals_user ON ai_proposals(username, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_ai_proposals_dashboard ON ai_proposals(dashboard_id);
+            "
+        )?;
+
         Ok(())
     }
 
@@ -226,6 +304,34 @@ impl DbManager {
         let _ = conn.execute(
             "DELETE FROM audit_logs WHERE timestamp < datetime('now', '-' || ?1 || ' days')",
             rusqlite::params![audit_retention_days],
+        );
+
+        // AI history TTL (configurable, default 24h; 0 = keep forever).
+        let ai_ttl_hours: i64 = conn
+            .query_row("SELECT config_json FROM ai_config WHERE id = 1", [], |row| row.get::<_, String>(0))
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|v| v.get("history_ttl_hours").and_then(|h| h.as_u64()))
+            .map(|h| h as i64)
+            .unwrap_or(24);
+        if ai_ttl_hours > 0 {
+            let cutoff = (chrono::Utc::now() - chrono::Duration::hours(ai_ttl_hours)).to_rfc3339();
+            let _ = conn.execute(
+                "DELETE FROM ai_messages WHERE created_at < ?1",
+                rusqlite::params![cutoff],
+            );
+        }
+        // Expire stale pending proposals after 24 hours.
+        let proposal_cutoff = (chrono::Utc::now() - chrono::Duration::hours(24)).to_rfc3339();
+        let _ = conn.execute(
+            "UPDATE ai_proposals SET status = 'expired' WHERE status = 'pending' AND created_at < ?1",
+            rusqlite::params![proposal_cutoff],
+        );
+        // Keep usage statistics for over a year.
+        let usage_cutoff = (chrono::Utc::now() - chrono::Duration::days(400)).to_rfc3339();
+        let _ = conn.execute(
+            "DELETE FROM ai_usage WHERE created_at < ?1",
+            rusqlite::params![usage_cutoff],
         );
     }
 }

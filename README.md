@@ -169,6 +169,27 @@ It fits small and medium-sized self-hosted deployments and teams that prefer a s
 - Audit log with masked IPs (never passwords, cookies, full tokens or Authorization headers), configurable retention.
 - Scoped, project-bound API tokens for the `/v1` REST API.
 
+### Built-in AI assistant
+
+- Dedicated **AI** section in the sidebar with multiple parallel chats (create, switch, clear, delete). Chat history is persisted with a configurable TTL (default 24 hours) and is tied to the logged-in user.
+- The assistant knows the FortenLog interface: it can explain navigation, settings, analytics and dashboard workflows and answer questions about issues, events and metrics for every project the user can access.
+- **Project-aware tools:** list projects, project overview, search/read issues, read issue events, list/read dashboards, run metric queries (graphs are always scoped to one concrete project; there is no "all projects" analytics), and read linked GitHub repositories (file tree, file read, code search) when a repository URL/token is configured.
+- **Dashboard authoring:** the agent can propose creating, updating or deleting custom dashboards with any supported widget type, query, palette, span and styling. Changes are created as proposals and are **not** written to the database until the user accepts them in the chat.
+- **Accept / Reject / Revert:** pending proposals can be rejected with no side effects. Accepted proposals remain revertible for a configurable window (default 60 minutes, configurable in AI Settings) unless the dashboard is overwritten or changed later, in which case revert is refused as a conflict.
+- **Token efficiency:** stable system prompt and fixed tool order are sent byte-identically for provider-side prompt caching; volatile context (page, project, issue, time) is placed at the end. Cache-hit statistics are tracked when the provider reports cached tokens. Long conversations are automatically compacted with an LLM summary (or a heuristic fallback) at a configurable threshold, and the context size is bounded by a configurable token limit (default 100,000).
+- Responses are synchronous (no streaming); tool use is bounded by a configurable number of rounds. The assistant is designed to summarize and query data, not to run arbitrary code.
+
+### AI settings
+
+- Available under **AI → Settings** for administrators.
+- Supports any **OpenAI-compatible** API (`/chat/completions`, `/models`), plus presets for **CommandCode** and **OpenCode** (Go and Console) with their provider-specific base URLs, formats and headers. The API format can be selected explicitly or auto-detected.
+- Provider picker, searchable model dropdown loaded from the provider's `/models` endpoint (with manual model entry), per-model selection, connection test and model refresh.
+- API keys and the optional GitHub token are encrypted at rest with server-side encryption and are never returned by the API, written to logs, audit entries or error messages. Empty fields keep existing secrets; explicit clear actions remove them.
+- Usage statistics by period (day, 7 days, 30 days, current month, custom range) and scope, including calls, prompt/completion tokens, cached tokens, cache-hit percentage, breakdown by model, provider, kind and user.
+- Configurable monthly token limit (default 50,000,000 tokens; `0` disables the limit) with a hard stop returning HTTP 429 before further provider calls.
+- Configurable history TTL, context token limit, compaction threshold, history message cap, tool round cap, rollback window and custom operator system prompt.
+- Optional GitHub repository URL per project (plus optional token) lets the assistant read source code when investigating issues. Unauthenticated GitHub requests are rate-limited by GitHub.
+
 ### Deployment model
 
 - Single Rust binary with embedded UI (`rust-embed`), or a hardened Docker image + Compose setup.
@@ -189,6 +210,10 @@ FortenLog is intentionally small, so some common observability features are not 
 - **No TCP or TLS-expiry uptime monitoring:** uptime monitors currently make HTTP(S) requests only.
 - **WebAuthn / TOTP status:** WebAuthn endpoints are mock implementations disabled unless `FORTENLOG_ALLOW_MOCK_WEBAUTHN=true`. TOTP setup/verify endpoints exist, but full 2FA enforcement during login is not implemented yet. Use strong unique passwords and protect the admin interface.
 - **No published performance guarantees:** batching, queueing and SQLite tuning are configurable, but throughput and latency depend on hardware, payload size, retention settings and workload. Benchmark on your own environment.
+- **AI assistant is not a code executor:** it can read linked GitHub files and query FortenLog data, and can propose dashboards, but it does not run shell commands or modify source code. Proposals cover dashboards only; accepting is manual.
+- **AI requests are synchronous** and have no streaming UI. Long multi-tool answers may take seconds and are subject to the configured timeout. Provider rate limits, model availability and token prices are controlled by the upstream provider.
+- **Token estimates and compaction are approximate:** the context estimator is heuristic, and compaction summarizes older messages with an extra provider call that also counts toward usage. Prompt caching depends on the provider supporting it and reporting cached tokens.
+- **AI providers vary:** OpenAI-compatible behavior is implemented per the documented API; CommandCode and OpenCode presets are configured from their public provider conventions but may need adjustment if those services change. No embeddings/RAG index is built.
 - **UI localization is partial:** the dashboard builder has RU/EN translations; most other views are English.
 - **License and beta status:** see the note at the top; review API/DB changes before upgrading.
 

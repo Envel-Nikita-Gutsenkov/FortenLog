@@ -23,6 +23,8 @@ const ROUTE_SEGMENTS = {
     security_profile: 'security',
     performance: 'performance',
     api_keys: 'api-keys',
+    ai: 'ai',
+    ai_settings: 'ai-settings',
 };
 
 const SEGMENT_PATHS = {
@@ -44,6 +46,9 @@ const SEGMENT_PATHS = {
     performance: 'performance',
     api_keys: 'api_keys',
     'api-keys': 'api_keys',
+    ai: 'ai',
+    ai_settings: 'ai_settings',
+    'ai-settings': 'ai_settings',
 };
 
 function buildRouteUrl(path) {
@@ -442,7 +447,8 @@ function syncSidebars() {
         '#subnav-settings',
         '#subnav-storage',
         '#subnav-audit',
-        '#subnav-performance'
+        '#subnav-performance',
+        '#subnav-ai_settings'
     ];
     adminElements.forEach(selector => {
         const el = document.querySelector(selector);
@@ -469,6 +475,8 @@ function syncSidebars() {
         'docs': 'settings',
         'performance': 'settings',
         'api_keys': 'settings',
+        'ai': 'ai',
+        'ai_settings': 'ai',
     };
 
     const primaryPath = primaryMap[path] || path;
@@ -508,7 +516,7 @@ async function render() {
     }
 
     // Route protection: redirect non-admin from admin views
-    const adminPaths = ['users', 'settings', 'storage', 'audit', 'performance', 'api_keys'];
+    const adminPaths = ['users', 'settings', 'storage', 'audit', 'performance', 'api_keys', 'ai_settings'];
     if (adminPaths.includes(path) && (!store.currentUser || !store.currentUser.is_admin)) {
         console.warn(`[Navigation Shield] Redirecting unauthorized user from ${path}`);
         store.currentPath = 'issues';
@@ -576,6 +584,8 @@ async function render() {
             'security_profile': ['Infrastructure', 'Server Settings', 'Security Profile'],
             'performance': ['Infrastructure', 'System Diagnostics'],
             'api_keys': ['Infrastructure', 'API Keys'],
+            'ai': ['AI', 'Assistant'],
+            'ai_settings': ['AI', 'Settings'],
         };
 
         const segments = breadcrumbMap[path] || [path.charAt(0).toUpperCase() + path.slice(1)];
@@ -662,6 +672,16 @@ async function render() {
             case 'api_keys': {
                 const { renderApiKeysView } = await import('./views/api_keys.js');
                 await renderApiKeysView(container);
+                break;
+            }
+            case 'ai': {
+                const { renderAiView } = await import('./views/ai.js');
+                await renderAiView(container);
+                break;
+            }
+            case 'ai_settings': {
+                const { renderAiSettings } = await import('./views/ai_settings.js');
+                await renderAiSettings(container);
                 break;
             }
             default: container.innerHTML = `<div style="padding: 40px;"><h1>${escapeHtml(path.toUpperCase())}</h1><p>View not found.</p></div>`;

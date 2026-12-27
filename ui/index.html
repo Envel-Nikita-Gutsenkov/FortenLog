@@ -25,6 +25,7 @@
         <symbol id="icon-chevron-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></symbol>
         <symbol id="icon-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></symbol>
         <symbol id="icon-logout" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></symbol>
+        <symbol id="icon-ai" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"></path><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15z"></path></symbol>
     </svg>
 
     <div class="layout" style="visibility: hidden; opacity: 0; transition: opacity 0.3s ease;">
@@ -34,6 +35,7 @@
             <div class="nav-icon" id="nav-analytics" data-nav="analytics" title="Analytics"><svg><use href="#icon-package"></use></svg></div>
             <div class="nav-icon" id="nav-uptime" data-nav="uptime" title="Uptime"><svg><use href="#icon-activity"></use></svg></div>
             <div class="nav-icon" id="nav-users" data-nav="users" title="Users"><svg><use href="#icon-users"></use></svg></div>
+            <div class="nav-icon" id="nav-ai" data-nav="ai" title="AI Assistant"><svg><use href="#icon-ai"></use></svg></div>
             <div class="nav-icon" id="nav-settings" data-nav="settings" title="Settings"><svg><use href="#icon-settings"></use></svg></div>
             <div style="margin-top: auto; padding-bottom: 32px; display: flex; flex-direction: column; align-items: center; gap: 24px;">
                 <div class="nav-icon" id="nav-logout" data-action="logout" title="Logout System" style="color: var(--error); opacity: 0.8;"><svg><use href="#icon-logout"></use></svg></div>
@@ -48,6 +50,12 @@
                 <div class="sub-nav-item" id="subnav-analytics" data-nav="analytics">Overview Dashboard</div>
                 <div class="sub-nav-item" id="subnav-explore" data-nav="explore">Event Explorer</div>
                 <div class="sub-nav-item" id="subnav-dashboard-builder" data-nav="dashboard_builder">Custom Dashboards</div>
+            </div>
+
+            <div class="sub-nav-section">
+                <div class="sub-nav-header">AI</div>
+                <div class="sub-nav-item" id="subnav-ai" data-nav="ai">AI Assistant</div>
+                <div class="sub-nav-item" id="subnav-ai_settings" data-nav="ai_settings">AI Settings</div>
             </div>
 
             <div class="sub-nav-section">

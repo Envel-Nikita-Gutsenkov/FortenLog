@@ -508,7 +508,7 @@ fn load_cached_dataset(
     Ok(ds)
 }
 
-fn project_exists(db: &Arc<crate::db::DbManager>, project_id: &str) -> Result<(), StatusCode> {
+pub(crate) fn project_exists(db: &Arc<crate::db::DbManager>, project_id: &str) -> Result<(), StatusCode> {
     let conn = db.get_system_conn().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let exists: bool = conn
         .query_row("SELECT 1 FROM projects WHERE id = ?1", [project_id], |_| Ok(true))
@@ -603,6 +603,68 @@ pub async fn execute_metric_query(
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
 
     Ok(Json(result))
+}
+
+/// Executes an inline metric config for the AI assistant without going through
+/// HTTP extraction. Access control is the caller's responsibility.
+pub async fn run_metric_for_ai(
+    db: Arc<crate::db::DbManager>,
+    project_id: String,
+    config_value: Value,
+    metric_id: String,
+    from: Option<String>,
+    to: Option<String>,
+    granularity: Option<String>,
+    filters: ApiFilters,
+    lang: Option<String>,
+) -> Result<Value, String> {
+    task::spawn_blocking(move || -> Result<Value, String> {
+        project_exists(&db, &project_id).map_err(|_| "project not found".to_string())?;
+        let config = parse_config_value(&config_value)?;
+        if config.find_metric(&metric_id).is_none() {
+            return Err(format!("metric '{}' not found in config", metric_id));
+        }
+        let pool = db
+            .get_project_pool(&project_id)
+            .map_err(|e| format!("project database unavailable: {}", e))?;
+        let conn = pool.get().map_err(|e| format!("project database error: {}", e))?;
+        let range = query_range(&conn);
+        let from_date = from
+            .as_deref()
+            .and_then(parse_date)
+            .or(range.min)
+            .unwrap_or_else(|| Utc::now().date_naive());
+        let to_date = to
+            .as_deref()
+            .and_then(parse_date)
+            .or(range.max)
+            .unwrap_or_else(|| Utc::now().date_naive());
+        if from_date > to_date {
+            return Err("from date is after to date".to_string());
+        }
+        let dataset = load_cached_dataset(&conn, &project_id, &range, from_date, to_date, &config.settings)
+            .map_err(|_| "failed to load dataset".to_string())?;
+        let params = MetricParams {
+            from: from_date,
+            to: to_date,
+            granularity: Granularity::parse(granularity.as_deref()),
+            filters: DashboardFilters {
+                version: filters.version.filter(|s| !s.trim().is_empty()),
+                os: filters.os.filter(|s| !s.trim().is_empty()),
+            },
+            lang: Lang::parse(lang.as_deref()),
+        };
+        let mut result = evaluate(&dataset, &config, &metric_id, &params)
+            .ok_or_else(|| "metric evaluation failed".to_string())?;
+        if let Some(obj) = result.as_object_mut() {
+            obj.insert("project_id".to_string(), json!(project_id));
+            obj.insert("data_min_date".to_string(), json!(range.min.map(|d| d.to_string())));
+            obj.insert("data_max_date".to_string(), json!(range.max.map(|d| d.to_string())));
+        }
+        Ok(result)
+    })
+    .await
+    .map_err(|e| format!("metric task failed: {}", e))?
 }
 
 pub async fn get_metrics_catalog(
