@@ -200,33 +200,36 @@ function buildShellHtml(issue) {
 
     return `
         <div class="detail-container issue-detail">
-            <div class="detail-header-sentry issue-detail-header">
-                <div class="issue-title-row">
-                    <div style="flex: 1; min-width: 0;">
-                        <div class="detail-type">${esc(titleType)}</div>
-                        <div class="detail-msg" style="word-break: break-word;">${esc(titleMessage)}</div>
-                        <div class="issue-badges-row">
-                            <span class="tag-badge ${statusClass}" style="background: ${issue.status === 'resolved' ? 'rgba(46, 204, 113, 0.1)' : 'rgba(214, 48, 49, 0.1)'}; color: ${issue.status === 'resolved' ? '#2ecc71' : '#d63031'};">${esc(statusText.toUpperCase())}</span>
-                            ${issue.is_suppressed ? '<span class="tag-badge" style="background: rgba(243, 156, 18, 0.1); color: #f39c12;">SUPPRESSED</span>' : ''}
-                            ${issue.resolved_in_version ? `<span class="tag-badge" style="background: rgba(52, 152, 219, 0.1); color: #3498db;">Fixed in ${esc(issue.resolved_in_version)}</span>` : ''}
+            <header class="detail-header-sentry issue-detail-header">
+                <div class="issue-hero">
+                    <div class="issue-hero-main">
+                        <div class="issue-type-row">
+                            <span class="issue-kind">${esc(titleType)}</span>
+                            <span class="issue-status-badge ${statusClass}">${esc(statusText.toUpperCase())}</span>
+                            ${issue.is_suppressed ? '<span class="issue-status-badge issue-suppressed-badge">SUPPRESSED</span>' : ''}
+                            ${issue.resolved_in_version ? `<span class="issue-status-badge issue-fix-badge">Fixed in ${esc(issue.resolved_in_version)}</span>` : ''}
+                        </div>
+                        <h1 class="detail-msg issue-hero-title">${esc(titleMessage)}</h1>
+                        <div class="issue-culprit-row">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
                             <span class="issue-culprit">${esc(issue.culprit)}</span>
                         </div>
                     </div>
                     <div class="issue-header-stats">
                         <div class="issue-stat">
-                            <div class="issue-stat-label">EVENTS</div>
+                            <div class="issue-stat-label">Events</div>
                             <div class="issue-stat-value">${esc(issue.count)}</div>
                         </div>
                         <div class="issue-stat">
-                            <div class="issue-stat-label">USERS</div>
+                            <div class="issue-stat-label">Users</div>
                             <div class="issue-stat-value issue-stat-link" data-action="tab" data-tab="users" title="View affected users">${esc(issue.users_affected)}</div>
                         </div>
-                        <div class="issue-stat">
-                            <div class="issue-stat-label">FIRST SEEN</div>
+                        <div class="issue-stat issue-stat-wide">
+                            <div class="issue-stat-label">First seen</div>
                             <div class="issue-stat-date" title="${escapeAttr(issue.first_seen || '')}">${esc(fmtDateTime(issue.first_seen))}</div>
                         </div>
-                        <div class="issue-stat">
-                            <div class="issue-stat-label">LAST SEEN</div>
+                        <div class="issue-stat issue-stat-wide">
+                            <div class="issue-stat-label">Last seen</div>
                             <div class="issue-stat-date" title="${escapeAttr(issue.last_seen || '')}">${esc(fmtDateTime(issue.last_seen))}</div>
                         </div>
                     </div>
@@ -234,42 +237,43 @@ function buildShellHtml(issue) {
 
                 <div class="issue-action-bar">
                     <div class="issue-action-group">
-                        <input type="text" id="fix-version" class="issue-input" placeholder="Fixed in version..." value="${escapeAttr(issue.resolved_in_version || '')}" style="width: 170px;">
-                        <button class="btn btn-primary" data-action="resolve-with-version" style="height: 36px; padding: 0 16px; border-radius: 6px; font-weight: 700; display: flex; align-items: center; gap: 6px;">
+                        <input type="text" id="fix-version" class="issue-input issue-fix-input" placeholder="Fixed in version…" value="${escapeAttr(issue.resolved_in_version || '')}">
+                        <button class="btn btn-primary issue-action-btn" data-action="resolve-with-version">
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M20 6L9 17l-5-5"/></svg>
                             Resolve
                         </button>
                     </div>
-                    <div class="issue-action-group">
-                        <button class="btn" data-action="suppress-issue" data-state="${!issue.is_suppressed}" style="height: 36px; padding: 0 16px; border-radius: 6px; font-weight: 700; color: ${issue.is_suppressed ? 'var(--text-primary)' : '#f39c12'}; display: flex; align-items: center; gap: 6px;">
+                    <div class="issue-action-group issue-utility-group">
+                        <button class="btn issue-action-btn ${issue.is_suppressed ? '' : 'issue-btn-warning'}" data-action="suppress-issue" data-state="${!issue.is_suppressed}">
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M4.93 4.93l14.14 14.14"/></svg>
                             ${issue.is_suppressed ? 'Unsuppress' : 'Suppress'}
                         </button>
-                        <button class="btn btn-danger" data-action="delete-issue" style="height: 36px; padding: 0 16px; border-radius: 6px; font-weight: 700; display: flex; align-items: center; gap: 6px;">
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6"/></svg>
-                            Delete
-                        </button>
-                        <button class="btn" data-action="copy-issue" style="height: 36px; padding: 0 16px; border-radius: 6px; font-weight: 700; display: flex; align-items: center; gap: 6px;">
+                        <button class="btn issue-action-btn" data-action="copy-issue">
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                             Copy
                         </button>
-                        <div style="display: flex; align-items: center; gap: 4px; background: var(--bg-sub); border: 1px solid var(--border); border-radius: 6px; padding: 2px;">
-                            <select id="export-format" style="height: 30px; border: none; background: transparent; color: var(--text-primary); font-size: 13px; font-weight: 700; padding: 0 8px; cursor: pointer; outline: none;">
+                        <div class="issue-export-control">
+                            <select id="export-format" class="issue-export-select" aria-label="Export format">
                                 <option value="json">JSON</option>
                                 <option value="csv">CSV</option>
                             </select>
-                            <button class="btn" data-action="export-issue" style="height: 30px; padding: 0 12px; border: none; border-radius: 4px; background: var(--bg-primary); font-weight: 800; font-size: 12px; display: flex; align-items: center; gap: 4px;">
+                            <button class="btn issue-export-btn" data-action="export-issue">
                                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
                                 Export
                             </button>
                         </div>
-                        <button class="btn" data-action="navigate-issues" style="height: 36px; padding: 0 16px; border-radius: 6px; font-weight: 700; display: flex; align-items: center; gap: 6px;">
+                        <span class="issue-action-divider" aria-hidden="true"></span>
+                        <button class="btn issue-action-btn issue-btn-danger" data-action="delete-issue">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6"/></svg>
+                            Delete
+                        </button>
+                        <button class="btn issue-action-btn" data-action="navigate-issues">
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
                             Back
                         </button>
                     </div>
                 </div>
-            </div>
+            </header>
 
             <div class="issue-filter-shell">
                 <div class="issue-filter-row">
@@ -283,7 +287,10 @@ function buildShellHtml(issue) {
                         <span id="issue-event-count" class="issue-event-count"></span>
                     </div>
                     <div class="issue-filter-controls">
-                        <input id="issue-search" class="issue-input issue-search-input" type="search" placeholder="Search event id, title, release, IP…" data-filter="search" autocomplete="off">
+                        <div class="issue-search-wrap">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+                            <input id="issue-search" class="issue-input issue-search-input" type="search" placeholder="Search event id, title, release, IP…" data-filter="search" autocomplete="off">
+                        </div>
                         <select class="issue-select" data-filter="environment" aria-label="Environment"></select>
                         <select class="issue-select" data-filter="release" aria-label="Release"></select>
                         <select class="issue-select" data-filter="os" aria-label="Operating system"></select>
@@ -822,9 +829,9 @@ function updateEventNav(container) {
     if (nextBtn) nextBtn.disabled = state.eventsLoading || idx < 0 || idx >= state.events.length - 1;
 }
 
-function buildSelectOptions(facetList, current) {
+function buildSelectOptions(facetList, current, placeholder = 'All') {
     const items = Array.isArray(facetList) ? facetList : [];
-    const opts = ['<option value="">All</option>'];
+    const opts = [`<option value="">${escapeHtml(placeholder)}</option>`];
     let found = !current;
     for (const item of items) {
         const value = String(item?.value ?? '');
@@ -844,17 +851,17 @@ function renderEventFilterControls(container) {
     const filters = state.filters;
     const facets = state.facets || {};
     const selectMap = {
-        environment: facets.environment,
-        release: facets.release,
-        os: facets.os,
-        browser: facets.browser,
-        region: facets.region,
-        event_type: facets.event_type,
+        environment: [facets.environment, 'All environments'],
+        release: [facets.release, 'All releases'],
+        os: [facets.os, 'All operating systems'],
+        browser: [facets.browser, 'All browsers'],
+        region: [facets.region, 'All regions'],
+        event_type: [facets.event_type, 'All event types'],
     };
-    Object.entries(selectMap).forEach(([key, list]) => {
+    Object.entries(selectMap).forEach(([key, [list, placeholder]]) => {
         const sel = container.querySelector(`select[data-filter="${key}"]`);
         if (!sel) return;
-        sel.innerHTML = buildSelectOptions(list, filters[key]);
+        sel.innerHTML = buildSelectOptions(list, filters[key], placeholder);
         sel.value = filters[key] || '';
     });
     const searchInput = container.querySelector('[data-filter="search"]');
@@ -1263,99 +1270,105 @@ function renderHighlightsHtml(data) {
     const previewTags = [...tagEntries].sort((a, b) => a.key.localeCompare(b.key)).slice(0, 8);
     const previewBreadcrumbs = breadcrumbs.slice(-5);
 
+    const sideCards = [
+        userRows.length > 0 ? `
+            <div class="card issue-card">
+                <div class="card-header">User</div>
+                <div class="issue-card-body">${renderKvRows(userRows)}</div>
+            </div>
+        ` : '',
+        previewTags.length > 0 ? `
+            <div class="card issue-card">
+                <div class="card-header">
+                    <span>Tags</span>
+                    <button class="btn issue-small-btn" data-action="tab" data-tab="tags">View all ${tagEntries.length}</button>
+                </div>
+                <div class="issue-card-body">
+                    <div class="issue-tag-chips">
+                        ${previewTags.map(({ key, value }) => `
+                            <span class="issue-tag-chip" title="${escapeAttr(key)} = ${escapeAttr(safeMaskedValue(key, value))}">
+                                <span class="issue-tag-key">${esc(key)}</span>
+                                <span class="issue-tag-val">${esc(truncate(safeMaskedValue(key, value), 48))}</span>
+                            </span>
+                        `).join('')}
+                    </div>
+                </div>
+            </div>
+        ` : '',
+        extraEntries.length > 0 ? `
+            <div class="card issue-card">
+                <div class="card-header">Additional Data</div>
+                <div class="issue-card-body">
+                    ${renderKvRows(extraEntries.map(([k, v]) => [k, formatContextValue(k, v, true)]))}
+                </div>
+            </div>
+        ` : '',
+    ].filter(Boolean).join('');
+
     return `
         <div class="issue-tab-body">
             ${renderExceptionBoxesHtml(data)}
             <div class="issue-quick-row">${quickChips.join('')}</div>
 
-            <div class="card issue-card">
-                <div class="card-header">Event Overview</div>
-                <div class="issue-card-body">${renderKvRows(overviewRows)}</div>
-            </div>
+            <div class="issue-highlight-grid ${sideCards ? '' : 'issue-highlight-grid--single'}">
+                <div class="issue-highlight-main">
+                    <div class="card issue-card">
+                        <div class="card-header">Event Overview</div>
+                        <div class="issue-card-body">${renderKvRows(overviewRows)}</div>
+                    </div>
 
-            ${userRows.length > 0 ? `
-                <div class="card issue-card">
-                    <div class="card-header">User</div>
-                    <div class="issue-card-body">${renderKvRows(userRows)}</div>
-                </div>
-            ` : ''}
-
-            ${tiles.length > 0 ? `
-                <div class="card issue-card">
-                    <div class="card-header">Equipment &amp; System Info</div>
-                    <div class="issue-card-body">
-                        <div class="issue-tile-grid">
-                            ${tiles.map(([label, value]) => `
-                                <div class="issue-tile">
-                                    <div class="issue-tile-label">${esc(label)}</div>
-                                    <div class="issue-tile-value">${esc(value)}</div>
+                    ${tiles.length > 0 ? `
+                        <div class="card issue-card">
+                            <div class="card-header">Equipment &amp; System Info</div>
+                            <div class="issue-card-body">
+                                <div class="issue-tile-grid">
+                                    ${tiles.map(([label, value]) => `
+                                        <div class="issue-tile">
+                                            <div class="issue-tile-label">${esc(label)}</div>
+                                            <div class="issue-tile-value">${esc(value)}</div>
+                                        </div>
+                                    `).join('')}
                                 </div>
-                            `).join('')}
-                        </div>
-                    </div>
-                </div>
-            ` : ''}
-
-            ${requestHtml}
-
-            ${stackInfo.frames.length > 0 ? `
-                <div class="card issue-card">
-                    <div class="card-header">
-                        <span>Stack Trace Preview</span>
-                        <button class="btn issue-small-btn" data-action="tab" data-tab="stacktrace">Open full stack trace</button>
-                    </div>
-                    <div class="issue-card-body">
-                        ${renderCompactFrames(stackInfo.frames, 3)}
-                    </div>
-                </div>
-            ` : ''}
-
-            ${previewBreadcrumbs.length > 0 ? `
-                <div class="card issue-card">
-                    <div class="card-header">
-                        <span>Recent Breadcrumbs</span>
-                        <button class="btn issue-small-btn" data-action="tab" data-tab="breadcrumbs">View all ${breadcrumbs.length}</button>
-                    </div>
-                    <div class="issue-card-body issue-preview-list">
-                        ${previewBreadcrumbs.map(b => `
-                            <div class="issue-preview-bc">
-                                <span class="issue-preview-bc-time">${esc(fmtTime(b.timestamp))}</span>
-                                <span class="issue-pill issue-pill-level-${esc(String(b.level || 'info').toLowerCase())}">${esc(b.level || 'info')}</span>
-                                <span class="issue-preview-bc-cat">${esc(b.category || b.type || 'default')}</span>
-                                <span class="issue-preview-bc-msg">${esc(truncate(b.message || '', 140))}</span>
                             </div>
-                        `).join('')}
-                    </div>
-                </div>
-            ` : ''}
-
-            ${previewTags.length > 0 ? `
-                <div class="card issue-card">
-                    <div class="card-header">
-                        <span>Tags</span>
-                        <button class="btn issue-small-btn" data-action="tab" data-tab="tags">View all ${tagEntries.length}</button>
-                    </div>
-                    <div class="issue-card-body">
-                        <div class="issue-tag-chips">
-                            ${previewTags.map(({ key, value }) => `
-                                <span class="issue-tag-chip" title="${escapeAttr(key)} = ${escapeAttr(safeMaskedValue(key, value))}">
-                                    <span class="issue-tag-key">${esc(key)}</span>
-                                    <span class="issue-tag-val">${esc(truncate(safeMaskedValue(key, value), 48))}</span>
-                                </span>
-                            `).join('')}
                         </div>
-                    </div>
-                </div>
-            ` : ''}
+                    ` : ''}
 
-            ${extraEntries.length > 0 ? `
-                <div class="card issue-card">
-                    <div class="card-header">Additional Data</div>
-                    <div class="issue-card-body">
-                        ${renderKvRows(extraEntries.map(([k, v]) => [k, formatContextValue(k, v, true)]))}
-                    </div>
+                    ${requestHtml}
+
+                    ${stackInfo.frames.length > 0 ? `
+                        <div class="card issue-card">
+                            <div class="card-header">
+                                <span>Stack Trace Preview</span>
+                                <button class="btn issue-small-btn" data-action="tab" data-tab="stacktrace">Open full stack trace</button>
+                            </div>
+                            <div class="issue-card-body">
+                                ${renderCompactFrames(stackInfo.frames, 3)}
+                            </div>
+                        </div>
+                    ` : ''}
+
+                    ${previewBreadcrumbs.length > 0 ? `
+                        <div class="card issue-card">
+                            <div class="card-header">
+                                <span>Recent Breadcrumbs</span>
+                                <button class="btn issue-small-btn" data-action="tab" data-tab="breadcrumbs">View all ${breadcrumbs.length}</button>
+                            </div>
+                            <div class="issue-card-body issue-preview-list">
+                                ${previewBreadcrumbs.map(b => `
+                                    <div class="issue-preview-bc">
+                                        <span class="issue-preview-bc-time">${esc(fmtTime(b.timestamp))}</span>
+                                        <span class="issue-pill issue-pill-level-${esc(String(b.level || 'info').toLowerCase())}">${esc(b.level || 'info')}</span>
+                                        <span class="issue-preview-bc-cat">${esc(b.category || b.type || 'default')}</span>
+                                        <span class="issue-preview-bc-msg">${esc(truncate(b.message || '', 140))}</span>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        </div>
+                    ` : ''}
                 </div>
-            ` : ''}
+
+                ${sideCards ? `<aside class="issue-highlight-side">${sideCards}</aside>` : ''}
+            </div>
 
             ${exceptions.length === 0 && !message && stackInfo.frames.length === 0 && breadcrumbs.length === 0 && tagEntries.length === 0 && tiles.length === 0 && !requestHtml ? emptyHtml('This event has no additional metadata.') : ''}
         </div>

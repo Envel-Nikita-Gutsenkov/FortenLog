@@ -1,5 +1,6 @@
 :root {
     --bg-main: #fcfcfd;
+    --bg-primary: #fcfcfd;
     --bg-sub: #f1f2f6;
     --sidebar-bg: #13141a;
     --sidebar-text: #8e8ea1;
@@ -23,6 +24,7 @@
 
 [data-theme="dark"] {
     --bg-main: #0c0c0e;
+    --bg-primary: #0c0c0e;
     --bg-sub: #16161a;
     --border: #22222a;
     --text-primary: #e1e1e6;
