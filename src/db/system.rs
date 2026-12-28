@@ -282,12 +282,8 @@ impl DbManager {
     /// Retention windows are configurable through environment variables.
     pub fn run_housekeeping(&self) {
         let Ok(conn) = self.get_system_conn() else { return };
-        let abs_ttl = 86_400i64;
-        let idle_timeout = std::env::var("FORTENLOG_SESSION_IDLE_TIMEOUT_SECS")
-            .ok()
-            .and_then(|v| v.parse::<i64>().ok())
-            .filter(|v| *v >= 60 && *v <= abs_ttl)
-            .unwrap_or(7200);
+        let abs_ttl = crate::middleware::auth::SESSION_ABSOLUTE_TTL_SECS;
+        let idle_timeout = crate::middleware::auth::session_idle_timeout_secs();
         let _ = conn.execute(
             "DELETE FROM sessions WHERE is_revoked = 1 OR issued_at IS NULL OR issued_at <= unixepoch() - ?1 \
              OR (last_active IS NOT NULL AND CAST(strftime('%s', last_active) AS INTEGER) <= unixepoch() - ?2)",

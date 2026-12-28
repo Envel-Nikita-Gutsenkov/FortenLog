@@ -233,7 +233,13 @@ async fn session_expiry_revocation_and_logout() {
     let app = build_router(state);
 
     // Expired absolute TTL -> 401
-    let old = seed_session(&db, "olduser", -86_401, false, false);
+    let old = seed_session(
+        &db,
+        "olduser",
+        -(crate::middleware::auth::SESSION_ABSOLUTE_TTL_SECS + 1),
+        false,
+        false,
+    );
     let req = Request::get("/api/system/me")
         .header("Cookie", format!("__Host-forten_sess={old}"))
         .body(Body::empty())

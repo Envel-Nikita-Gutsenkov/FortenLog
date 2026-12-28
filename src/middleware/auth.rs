@@ -16,17 +16,18 @@ pub struct AuthConfig {
     pub stealth_mode: bool,
 }
 
-/// Default administrative session absolute lifetime (seconds): 24 hours.
-pub const SESSION_ABSOLUTE_TTL_SECS: i64 = 86_400;
+/// Default administrative session absolute lifetime (seconds): 30 days.
+pub const SESSION_ABSOLUTE_TTL_SECS: i64 = 30 * 86_400;
 
 /// Configured idle timeout (seconds) for administrative sessions.
-/// Defaults to 2 hours; configurable via `FORTENLOG_SESSION_IDLE_TIMEOUT_SECS`.
+/// Defaults to 7 days so browsers that are closed for a few days stay signed in;
+/// configurable via `FORTENLOG_SESSION_IDLE_TIMEOUT_SECS`.
 pub fn session_idle_timeout_secs() -> i64 {
     std::env::var("FORTENLOG_SESSION_IDLE_TIMEOUT_SECS")
         .ok()
         .and_then(|v| v.parse::<i64>().ok())
         .filter(|v| *v >= 60 && *v <= SESSION_ABSOLUTE_TTL_SECS)
-        .unwrap_or(7200)
+        .unwrap_or(7 * 86_400)
 }
 
 pub async fn security_headers(req: Request, next: Next) -> Response {

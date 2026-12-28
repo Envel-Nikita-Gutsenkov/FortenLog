@@ -86,15 +86,16 @@ pub fn revoke_user_sessions(
 /// Uses the `__Host-` prefix only when the cookie is Secure (required by browsers).
 pub fn session_cookie_header(secret: &str, secure: bool) -> String {
     let name = if secure { "__Host-forten_sess" } else { "forten_sess" };
+    let max_age = crate::middleware::auth::SESSION_ABSOLUTE_TTL_SECS;
     if secure {
         format!(
-            "{}={}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=86400",
-            name, secret
+            "{}={}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={}",
+            name, secret, max_age
         )
     } else {
         format!(
-            "{}={}; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400",
-            name, secret
+            "{}={}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}",
+            name, secret, max_age
         )
     }
 }
