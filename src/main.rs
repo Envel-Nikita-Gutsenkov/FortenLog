@@ -297,6 +297,9 @@ async fn main() -> anyhow::Result<()> {
     // Start background maintenance worker
     tokio::spawn(crate::handlers::maintenance::storage_policy_worker(state.db_manager.clone()));
 
+    // Record 30-day resource usage history for the Diagnostics page.
+    tokio::spawn(crate::handlers::settings::resource_sampler_loop(Arc::clone(&state)));
+
     // Periodically purge expired/revoked sessions and old security records.
     {
         let housekeeping_db = Arc::clone(&state.db_manager);
@@ -385,6 +388,7 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/system/settings", get(crate::handlers::settings::get_system_settings))
         .route("/api/system/settings", post(crate::handlers::settings::update_system_settings))
         .route("/api/system/performance", get(crate::handlers::settings::get_system_performance))
+        .route("/api/system/performance/history", get(crate::handlers::settings::get_performance_history))
         .route("/api/system/errors/clear", post(crate::handlers::settings::clear_internal_errors))
         .route("/api/system/export/csv", get(crate::handlers::export::export_csv))
         .route("/api/system/2fa/setup", post(crate::handlers::auth::setup_2fa))

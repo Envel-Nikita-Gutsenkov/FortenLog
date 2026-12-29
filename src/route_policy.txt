@@ -46,6 +46,7 @@ session GET /api/system/events
 session GET /api/system/export/csv
 session GET /api/system/me
 session GET /api/system/performance
+session GET /api/system/performance/history
 session GET /api/system/security/history
 session GET /api/system/sessions
 session GET /api/system/settings

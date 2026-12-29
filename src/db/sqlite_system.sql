@@ -101,6 +101,22 @@ CREATE TABLE IF NOT EXISTS internal_errors (
     context TEXT
 );
 
+CREATE TABLE IF NOT EXISTS resource_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp INTEGER NOT NULL,
+    process_mem_bytes INTEGER NOT NULL DEFAULT 0,
+    system_total_mem_bytes INTEGER NOT NULL DEFAULT 0,
+    system_used_mem_bytes INTEGER NOT NULL DEFAULT 0,
+    process_cpu_percent REAL NOT NULL DEFAULT 0,
+    system_cpu_percent REAL NOT NULL DEFAULT 0,
+    ingest_queue_used INTEGER NOT NULL DEFAULT 0,
+    session_queue_used INTEGER NOT NULL DEFAULT 0,
+    active_connections INTEGER NOT NULL DEFAULT 0,
+    idle_connections INTEGER NOT NULL DEFAULT 0,
+    cache_used_bytes INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_resource_history_ts ON resource_history(timestamp);
+
 CREATE TABLE IF NOT EXISTS api_keys (
     id           TEXT PRIMARY KEY,
     name         TEXT NOT NULL,

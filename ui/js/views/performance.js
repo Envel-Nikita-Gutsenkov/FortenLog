@@ -2,6 +2,32 @@ import { api } from '../api.js';
 import { escapeHtml } from '../utils.js';
 
 let updateInterval = null;
+let historyChart = null;
+let historyDays = 30;
+let historyMetric = 'memory';
+let historyTick = 0;
+
+function formatBytesShort(bytes) {
+    const n = Number(bytes);
+    if (!Number.isFinite(n) || n <= 0) return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let value = n;
+    let idx = 0;
+    while (value >= 1024 && idx < units.length - 1) {
+        value /= 1024;
+        idx += 1;
+    }
+    return `${value.toFixed(idx === 0 ? 0 : value >= 100 ? 0 : value >= 10 ? 1 : 2)} ${units[idx]}`;
+}
+
+function formatHistoryLabel(tsSeconds, days) {
+    const d = new Date(tsSeconds * 1000);
+    if (days <= 1) {
+        return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    }
+    return d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' +
+        d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
 
 export async function renderPerformance(container) {
     if (!container) return;
@@ -11,6 +37,11 @@ export async function renderPerformance(container) {
         clearInterval(updateInterval);
         updateInterval = null;
     }
+    if (historyChart) {
+        historyChart.destroy();
+        historyChart = null;
+    }
+    historyTick = 0;
 
     container.innerHTML = `
         <div class="perf-view-wrapper" style="padding: 32px; display: flex; flex-direction: column; gap: 32px; max-width: 1400px; margin: 0 auto;">
@@ -158,6 +189,61 @@ export async function renderPerformance(container) {
                 </div>
             </div>
 
+            <!-- 30-Day Resource History -->
+            <div class="card" id="perf-history-card" style="padding: 24px; border-radius: 16px; display: flex; flex-direction: column; gap: 18px;">
+                <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap;">
+                    <div>
+                        <h3 style="margin: 0; font-size: 16px; font-weight: 800;">30-Day Resource History</h3>
+                        <p style="color: var(--text-secondary); margin: 4px 0 0 0; font-size: 12px;">Resource consumption sampled every minute and retained for 30 days, including RAM, CPU and buffer queue peaks.</p>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                        <select id="history-metric" class="search-input" style="height: 34px; font-size: 12px; min-width: 150px;">
+                            <option value="memory">Memory (RAM)</option>
+                            <option value="cpu">CPU utilization</option>
+                            <option value="queues">Queues & connections</option>
+                        </select>
+                        <div class="density-switch" id="history-range" style="margin-left: 0;">
+                            <button type="button" class="density-btn" data-days="1">24h</button>
+                            <button type="button" class="density-btn" data-days="7">7d</button>
+                            <button type="button" class="density-btn active" data-days="30">30d</button>
+                        </div>
+                    </div>
+                </div>
+                <div id="history-summary" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px;">
+                    <div style="padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-sub);">
+                        <div style="font-size: 10px; font-weight: 800; color: var(--text-secondary); letter-spacing: 0.5px;">PROCESS RAM PEAK</div>
+                        <div id="hist-proc-mem-peak" style="font-size: 18px; font-weight: 800; font-family: 'Roboto Mono', monospace; margin-top: 4px;">--</div>
+                    </div>
+                    <div style="padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-sub);">
+                        <div style="font-size: 10px; font-weight: 800; color: var(--text-secondary); letter-spacing: 0.5px;">PROCESS RAM AVG</div>
+                        <div id="hist-proc-mem-avg" style="font-size: 18px; font-weight: 800; font-family: 'Roboto Mono', monospace; margin-top: 4px;">--</div>
+                    </div>
+                    <div style="padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-sub);">
+                        <div style="font-size: 10px; font-weight: 800; color: var(--text-secondary); letter-spacing: 0.5px;">SYSTEM RAM PEAK</div>
+                        <div id="hist-sys-mem-peak" style="font-size: 18px; font-weight: 800; font-family: 'Roboto Mono', monospace; margin-top: 4px;">--</div>
+                    </div>
+                    <div style="padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-sub);">
+                        <div style="font-size: 10px; font-weight: 800; color: var(--text-secondary); letter-spacing: 0.5px;">PROCESS CPU PEAK</div>
+                        <div id="hist-proc-cpu-peak" style="font-size: 18px; font-weight: 800; font-family: 'Roboto Mono', monospace; margin-top: 4px;">--</div>
+                    </div>
+                    <div style="padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-sub);">
+                        <div style="font-size: 10px; font-weight: 800; color: var(--text-secondary); letter-spacing: 0.5px;">CACHE RAM PEAK</div>
+                        <div id="hist-cache-peak" style="font-size: 18px; font-weight: 800; font-family: 'Roboto Mono', monospace; margin-top: 4px;">--</div>
+                    </div>
+                    <div style="padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-sub);">
+                        <div style="font-size: 10px; font-weight: 800; color: var(--text-secondary); letter-spacing: 0.5px;">BUFFER QUEUE PEAK</div>
+                        <div id="hist-queue-peak" style="font-size: 18px; font-weight: 800; font-family: 'Roboto Mono', monospace; margin-top: 4px;">--</div>
+                    </div>
+                </div>
+                <div style="position: relative; height: 300px; width: 100%;">
+                    <canvas id="perf-history-chart"></canvas>
+                </div>
+                <div id="history-footer" style="font-size: 11px; color: var(--text-secondary); display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+                    <span>History starts collecting after deployment; peaks are aggregated per point.</span>
+                    <span id="history-samples">--</span>
+                </div>
+            </div>
+
             <!-- Project Resource Footprint -->
             <div class="card" style="padding: 24px; border-radius: 16px; display: flex; flex-direction: column; gap: 20px;">
                 <div style="display: flex; justify-content: space-between; align-items: center;">
@@ -274,12 +360,154 @@ export async function renderPerformance(container) {
         renderTableRows(allErrors, e.target.value);
     };
 
+    async function loadHistory() {
+        const res = await api(`/api/system/performance/history?days=${historyDays}`);
+        if (!res || res.status < 200 || res.status >= 300 || !res.data) return;
+        const summary = res.data.summary || {};
+        const samples = Array.isArray(res.data.samples) ? res.data.samples : [];
+        const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+
+        const setText = (id, text) => { const el = document.getElementById(id); if (el) el.innerText = text; };
+        setText('hist-proc-mem-peak', formatBytesShort(summary.process_mem_peak_bytes));
+        setText('hist-proc-mem-avg', formatBytesShort(summary.process_mem_avg_bytes));
+        const sysTotal = num(summary.system_total_mem_bytes);
+        const sysPeak = num(summary.system_used_mem_peak_bytes);
+        const sysPeakPct = sysTotal > 0 ? (sysPeak / sysTotal) * 100 : 0;
+        setText('hist-sys-mem-peak', `${(sysPeak / 1024 / 1024 / 1024).toFixed(1)} GB (${sysPeakPct.toFixed(0)}%)`);
+        setText('hist-proc-cpu-peak', `${num(summary.process_cpu_peak_percent).toFixed(1)}%`);
+        setText('hist-cache-peak', formatBytesShort(summary.cache_peak_bytes));
+        setText('hist-queue-peak', `ingest ${num(summary.ingest_queue_peak).toLocaleString()} · session ${num(summary.session_queue_peak).toLocaleString()}`);
+        setText('history-samples', `${num(summary.samples).toLocaleString()} samples · retained 30 days`);
+
+        const footer = document.getElementById('history-footer');
+        if (footer && samples.length === 0) {
+            const first = footer.firstElementChild;
+            if (first) first.textContent = 'No history samples yet — the sampler records a point every minute after the server starts.';
+        }
+
+        const canvas = document.getElementById('perf-history-chart');
+        if (!canvas || typeof Chart === 'undefined') return;
+        if (historyChart) {
+            historyChart.destroy();
+            historyChart = null;
+        }
+        if (samples.length === 0) return;
+
+        const labels = samples.map(s => formatHistoryLabel(s.timestamp, historyDays));
+        const bucketed = samples.some(s => s.bucketed);
+        const mb = (v) => num(v) / (1024 * 1024);
+        const sysPct = (s) => {
+            const total = num(s.system_total_mem_bytes);
+            return total > 0 ? (num(s.system_used_mem_bytes) / total) * 100 : 0;
+        };
+        const line = (label, data, color, opts = {}) => ({
+            label,
+            data,
+            borderColor: color,
+            backgroundColor: opts.fill ? 'rgba(93,81,232,0.10)' : color,
+            fill: !!opts.fill,
+            tension: 0.25,
+            pointRadius: 0,
+            pointHitRadius: 8,
+            borderWidth: opts.dashed ? 1.5 : 2,
+            borderDash: opts.dashed ? [5, 4] : [],
+            yAxisID: opts.yAxisID || 'y',
+            unit: opts.unit || 'count',
+        });
+
+        const datasets = [];
+        const scales = {
+            x: {
+                grid: { display: false },
+                ticks: { color: '#8e8ea1', maxTicksLimit: 8, font: { size: 10 } },
+            },
+            y: {
+                beginAtZero: true,
+                grid: { color: 'rgba(148,163,184,0.14)' },
+                ticks: {
+                    color: '#8e8ea1',
+                    font: { size: 10 },
+                    callback: (v) => historyMetric === 'memory' ? `${v} MB` : historyMetric === 'cpu' ? `${v}%` : v,
+                },
+            },
+        };
+
+        if (historyMetric === 'memory') {
+            datasets.push(line('Process RAM (avg MB)', samples.map(s => mb(s.process_mem_bytes)), '#5d51e8', { fill: true, unit: 'mb' }));
+            if (bucketed) {
+                datasets.push(line('Process RAM peak', samples.map(s => mb(s.process_mem_peak_bytes)), '#8b7ff0', { dashed: true, unit: 'mb' }));
+            }
+            datasets.push(line('Cache RAM (avg MB)', samples.map(s => mb(s.cache_used_bytes)), '#00b894', { unit: 'mb' }));
+            datasets.push(line('System RAM used (%)', samples.map(sysPct), '#fdcb6e', { dashed: true, yAxisID: 'y1', unit: 'pct' }));
+            scales.y1 = {
+                position: 'right',
+                beginAtZero: true,
+                max: 100,
+                grid: { drawOnChartArea: false },
+                ticks: { color: '#fdcb6e', font: { size: 10 }, callback: (v) => `${v}%` },
+            };
+        } else if (historyMetric === 'cpu') {
+            datasets.push(line('Process CPU (avg %)', samples.map(s => num(s.process_cpu_percent)), '#5d51e8', { fill: true, unit: 'pct' }));
+            if (bucketed) {
+                datasets.push(line('Process CPU peak', samples.map(s => num(s.process_cpu_peak_percent)), '#8b7ff0', { dashed: true, unit: 'pct' }));
+            }
+            datasets.push(line('System CPU (avg %)', samples.map(s => num(s.system_cpu_percent)), '#00b894', { unit: 'pct' }));
+            if (bucketed) {
+                datasets.push(line('System CPU peak', samples.map(s => num(s.system_cpu_peak_percent)), '#00b894', { dashed: true, unit: 'pct' }));
+            }
+        } else {
+            datasets.push(line('Ingest queue (avg)', samples.map(s => num(s.ingest_queue_used)), '#5d51e8', { fill: true, unit: 'count' }));
+            if (bucketed) {
+                datasets.push(line('Ingest queue peak', samples.map(s => num(s.ingest_queue_peak)), '#8b7ff0', { dashed: true, unit: 'count' }));
+            }
+            datasets.push(line('Session queue (avg)', samples.map(s => num(s.session_queue_used)), '#00b894', { unit: 'count' }));
+            if (bucketed) {
+                datasets.push(line('Session queue peak', samples.map(s => num(s.session_queue_peak)), '#00b894', { dashed: true, unit: 'count' }));
+            }
+            datasets.push(line('DB connections', samples.map(s => num(s.connections)), '#fdcb6e', { unit: 'count' }));
+        }
+
+        historyChart = new Chart(canvas, {
+            type: 'line',
+            data: { labels, datasets },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                interaction: { mode: 'index', intersect: false },
+                plugins: {
+                    legend: {
+                        labels: { color: '#8e8ea1', boxWidth: 12, boxHeight: 2, font: { size: 10 } },
+                    },
+                    tooltip: {
+                        callbacks: {
+                            label: (ctx) => {
+                                const unit = ctx.dataset.unit;
+                                const raw = Number(ctx.parsed.y) || 0;
+                                const value = unit === 'mb'
+                                    ? formatBytesShort(raw * 1024 * 1024)
+                                    : unit === 'pct'
+                                        ? `${raw.toFixed(1)}%`
+                                        : Math.round(raw).toLocaleString();
+                                return `${ctx.dataset.label}: ${value}`;
+                            },
+                        },
+                    },
+                },
+                scales,
+            },
+        });
+    }
+
     // Pull periodic real-time data
     async function updateData() {
         if (!document.getElementById('stat-received')) {
             if (updateInterval) {
                 clearInterval(updateInterval);
                 updateInterval = null;
+            }
+            if (historyChart) {
+                historyChart.destroy();
+                historyChart = null;
             }
             return;
         }
@@ -404,6 +632,12 @@ export async function renderPerformance(container) {
             const searchVal = document.getElementById('error-search').value;
             renderTableRows(allErrors, searchVal);
 
+            historyTick += 1;
+            if (historyTick >= 15) {
+                historyTick = 0;
+                loadHistory();
+            }
+
         } catch (err) {
             console.error("Error pulling system metrics:", err);
         }
@@ -477,8 +711,26 @@ export async function renderPerformance(container) {
         }
     }
 
+    const metricSelect = document.getElementById('history-metric');
+    if (metricSelect) {
+        metricSelect.onchange = (e) => {
+            historyMetric = e.target.value;
+            loadHistory();
+        };
+    }
+    document.querySelectorAll('#history-range .density-btn').forEach(btn => {
+        btn.onclick = () => {
+            const days = Number(btn.dataset.days);
+            historyDays = Number.isFinite(days) ? days : 30;
+            document.querySelectorAll('#history-range .density-btn').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            loadHistory();
+        };
+    });
+
     // Call first update synchronously
     await updateData();
+    await loadHistory();
 
     // Start interval
     updateInterval = setInterval(updateData, 2000);

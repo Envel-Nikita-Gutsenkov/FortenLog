@@ -329,5 +329,11 @@ impl DbManager {
             "DELETE FROM ai_usage WHERE created_at < ?1",
             rusqlite::params![usage_cutoff],
         );
+        // Resource consumption history is retained for 30 days.
+        let resource_cutoff = chrono::Utc::now().timestamp() - 30 * 86_400;
+        let _ = conn.execute(
+            "DELETE FROM resource_history WHERE timestamp < ?1",
+            rusqlite::params![resource_cutoff],
+        );
     }
 }
