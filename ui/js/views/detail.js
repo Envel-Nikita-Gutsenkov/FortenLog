@@ -287,17 +287,38 @@ function buildShellHtml(issue) {
                         <span id="issue-event-count" class="issue-event-count"></span>
                     </div>
                     <div class="issue-filter-controls">
-                        <div class="issue-search-wrap">
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-                            <input id="issue-search" class="issue-input issue-search-input" type="search" placeholder="Search event id, title, release, IP…" data-filter="search" autocomplete="off">
+                        <div class="issue-filter-field issue-filter-field-search">
+                            <span class="issue-filter-label">Search events</span>
+                            <div class="issue-search-wrap">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+                                <input id="issue-search" class="issue-input issue-search-input" type="search" placeholder="Event id, title, release, IP…" data-filter="search" autocomplete="off">
+                            </div>
                         </div>
-                        <select class="issue-select" data-filter="environment" aria-label="Environment"></select>
-                        <select class="issue-select" data-filter="release" aria-label="Release"></select>
-                        <select class="issue-select" data-filter="os" aria-label="Operating system"></select>
-                        <select class="issue-select" data-filter="browser" aria-label="Browser"></select>
-                        <select class="issue-select" data-filter="region" aria-label="Region"></select>
-                        <select class="issue-select" data-filter="event_type" aria-label="Event type"></select>
-                        <button class="btn issue-reset-btn" data-action="reset-filters" disabled>Reset filters</button>
+                        <label class="issue-filter-field">
+                            <span class="issue-filter-label">Environment</span>
+                            <select class="issue-select" data-filter="environment"></select>
+                        </label>
+                        <label class="issue-filter-field">
+                            <span class="issue-filter-label">Release</span>
+                            <select class="issue-select" data-filter="release"></select>
+                        </label>
+                        <label class="issue-filter-field">
+                            <span class="issue-filter-label">OS</span>
+                            <select class="issue-select" data-filter="os"></select>
+                        </label>
+                        <label class="issue-filter-field">
+                            <span class="issue-filter-label">Browser</span>
+                            <select class="issue-select" data-filter="browser"></select>
+                        </label>
+                        <label class="issue-filter-field">
+                            <span class="issue-filter-label">Region</span>
+                            <select class="issue-select" data-filter="region"></select>
+                        </label>
+                        <label class="issue-filter-field">
+                            <span class="issue-filter-label">Event type</span>
+                            <select class="issue-select" data-filter="event_type"></select>
+                        </label>
+                        <button class="btn issue-reset-btn" data-action="reset-filters" disabled>Reset</button>
                     </div>
                 </div>
                 <div id="issue-active-filters" class="issue-active-filters"></div>
@@ -851,12 +872,12 @@ function renderEventFilterControls(container) {
     const filters = state.filters;
     const facets = state.facets || {};
     const selectMap = {
-        environment: [facets.environment, 'All environments'],
-        release: [facets.release, 'All releases'],
-        os: [facets.os, 'All operating systems'],
-        browser: [facets.browser, 'All browsers'],
-        region: [facets.region, 'All regions'],
-        event_type: [facets.event_type, 'All event types'],
+        environment: [facets.environment, 'All'],
+        release: [facets.release, 'All'],
+        os: [facets.os, 'All'],
+        browser: [facets.browser, 'All'],
+        region: [facets.region, 'All'],
+        event_type: [facets.event_type, 'All'],
     };
     Object.entries(selectMap).forEach(([key, [list, placeholder]]) => {
         const sel = container.querySelector(`select[data-filter="${key}"]`);
